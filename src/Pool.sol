@@ -4,6 +4,7 @@ pragma solidity 0.8.30;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 /// @title Mutua Pool
 /// @notice Shared insurance pool. Drivers join by registering a car and paying a
@@ -48,6 +49,8 @@ contract Pool is Ownable {
         address indexed member, bytes32 indexed vinHash, string make, string model, uint16 year, uint256 value
     );
     event PremiumPaid(address indexed member, uint256 months, uint256 amount, uint64 paidUntil);
+    event Left(address indexed member, bytes32 indexed vinHash);
+    event MonthlyPremiumUpdated(uint256 oldPremium, uint256 newPremium);
 
     error ZeroAddress();
     error ZeroPremium();
@@ -63,6 +66,7 @@ contract Pool is Ownable {
         if (_monthlyPremium == 0) revert ZeroPremium();
         stablecoin = _stablecoin;
         monthlyPremium = _monthlyPremium;
+        emit MonthlyPremiumUpdated(0, _monthlyPremium);
     }
 
     // ------------------------------------------------------------------
@@ -78,8 +82,8 @@ contract Pool is Ownable {
 
         members[msg.sender] = Member({
             active: true,
-            joinedAt: uint64(block.timestamp),
-            paidUntil: uint64(block.timestamp),
+            joinedAt: SafeCast.toUint64(block.timestamp),
+            paidUntil: SafeCast.toUint64(block.timestamp),
             totalPaid: 0,
             car: Car({vinHash: vinHash, make: make, model: model, year: year, value: value})
         });
@@ -103,6 +107,39 @@ contract Pool is Ownable {
         _collectPremium(m, months);
         // A revert here also undoes the transfer above (the whole transaction is atomic).
         if (m.paidUntil > block.timestamp + MAX_PREPAID) revert PrepaidTooFar();
+    }
+
+    // ------------------------------------------------------------------
+    // Leaving
+    // ------------------------------------------------------------------
+
+    /// @notice Leave the pool. Coverage ends immediately and the car is freed so it can be
+    ///         registered again. Premiums already paid stay in the pool (no refund): that money
+    ///         was backing everyone's risk during the period it covered.
+    function leave() external {
+        Member storage m = members[msg.sender];
+        if (!m.active) revert NotMember();
+
+        bytes32 vinHash = m.car.vinHash;
+        m.active = false;
+        m.paidUntil = SafeCast.toUint64(block.timestamp);
+        delete vinOwner[vinHash];
+        memberCount--;
+
+        emit Left(msg.sender, vinHash);
+    }
+
+    // ------------------------------------------------------------------
+    // Admin
+    // ------------------------------------------------------------------
+
+    /// @notice Change the flat monthly premium. Applies to future payments only.
+    /// @dev Temporary: stage 7 replaces the flat premium with risk-based pricing.
+    function setMonthlyPremium(uint256 newPremium) external onlyOwner {
+        if (newPremium == 0) revert ZeroPremium();
+        uint256 oldPremium = monthlyPremium;
+        monthlyPremium = newPremium;
+        emit MonthlyPremiumUpdated(oldPremium, newPremium);
     }
 
     // ------------------------------------------------------------------
@@ -133,7 +170,7 @@ contract Pool is Ownable {
     function _collectPremium(Member storage m, uint256 months) internal {
         uint256 amount = monthlyPremium * months;
         uint256 start = m.paidUntil > block.timestamp ? m.paidUntil : block.timestamp;
-        m.paidUntil = uint64(start + months * PERIOD);
+        m.paidUntil = SafeCast.toUint64(start + months * PERIOD);
         m.totalPaid += amount;
 
         emit PremiumPaid(msg.sender, months, amount, m.paidUntil);

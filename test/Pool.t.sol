@@ -2,6 +2,7 @@
 pragma solidity 0.8.30;
 
 import {Test} from "forge-std/Test.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
 import {Pool} from "../src/Pool.sol";
@@ -55,8 +56,8 @@ contract PoolTest is Test {
 
         Pool.Member memory m = pool.getMember(alice);
         assertTrue(m.active);
-        assertEq(m.joinedAt, block.timestamp);
-        assertEq(m.paidUntil, block.timestamp + pool.PERIOD());
+        assertEq(m.joinedAt, vm.getBlockTimestamp());
+        assertEq(m.paidUntil, vm.getBlockTimestamp() + pool.PERIOD());
         assertEq(m.totalPaid, PREMIUM);
         assertEq(m.car.vinHash, ALICE_VIN);
         assertEq(m.car.make, "Honda");
@@ -75,7 +76,7 @@ contract PoolTest is Test {
         vm.expectEmit(address(pool));
         emit Pool.Joined(alice, ALICE_VIN, "Honda", "Accord", 2019, 18_000e6);
         vm.expectEmit(address(pool));
-        emit Pool.PremiumPaid(alice, 1, PREMIUM, uint64(block.timestamp + pool.PERIOD()));
+        emit Pool.PremiumPaid(alice, 1, PREMIUM, uint64(vm.getBlockTimestamp() + pool.PERIOD()));
         _joinAlice();
     }
 
@@ -114,9 +115,9 @@ contract PoolTest is Test {
 
     function test_CoverageLapsesAfterOnePeriod() public {
         _joinAlice();
-        vm.warp(block.timestamp + pool.PERIOD() - 1);
+        vm.warp(vm.getBlockTimestamp() + pool.PERIOD() - 1);
         assertTrue(pool.isCovered(alice));
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         assertFalse(pool.isCovered(alice));
     }
 
@@ -131,7 +132,7 @@ contract PoolTest is Test {
         uint64 before = pool.getMember(alice).paidUntil;
 
         // Pay early: new months stack on top of the existing coverage.
-        vm.warp(block.timestamp + 10 days);
+        vm.warp(vm.getBlockTimestamp() + 10 days);
         vm.prank(alice);
         pool.payPremium(3);
 
@@ -143,14 +144,14 @@ contract PoolTest is Test {
 
     function test_PayAfterLapseRestartsFromNow() public {
         _joinAlice();
-        vm.warp(block.timestamp + 45 days); // 15 days uncovered
+        vm.warp(vm.getBlockTimestamp() + 45 days); // 15 days uncovered
         assertFalse(pool.isCovered(alice));
 
         vm.prank(alice);
         pool.payPremium(1);
 
         // No back-dating: the uncovered gap is not paid for and not covered.
-        assertEq(pool.getMember(alice).paidUntil, block.timestamp + pool.PERIOD());
+        assertEq(pool.getMember(alice).paidUntil, vm.getBlockTimestamp() + pool.PERIOD());
         assertTrue(pool.isCovered(alice));
     }
 
@@ -187,6 +188,80 @@ contract PoolTest is Test {
         pool.payPremium(months);
         assertEq(pool.poolBalance(), (months + 1) * PREMIUM);
         assertEq(usdc.balanceOf(alice), 10_000e6 - (months + 1) * PREMIUM);
-        assertEq(pool.getMember(alice).paidUntil, block.timestamp + (months + 1) * pool.PERIOD());
+        assertEq(pool.getMember(alice).paidUntil, vm.getBlockTimestamp() + (months + 1) * pool.PERIOD());
+    }
+
+    // ------------------------------ leave ------------------------------
+
+    function test_LeaveEndsCoverageAndFreesCar() public {
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+
+        assertFalse(pool.getMember(alice).active);
+        assertFalse(pool.isCovered(alice));
+        assertEq(pool.vinOwner(ALICE_VIN), address(0));
+        assertEq(pool.memberCount(), 0);
+        assertEq(pool.poolBalance(), PREMIUM); // premium stays in the pool
+    }
+
+    function test_LeftCarCanBeRegisteredByNewOwner() public {
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+
+        // Alice sold the car to Bob.
+        vm.prank(bob);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 17_000e6);
+        assertEq(pool.vinOwner(ALICE_VIN), bob);
+    }
+
+    function test_MemberCanRejoinAfterLeaving() public {
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+        _joinAlice();
+
+        Pool.Member memory m = pool.getMember(alice);
+        assertTrue(m.active);
+        assertEq(m.totalPaid, PREMIUM); // reset on rejoin
+        assertEq(pool.memberCount(), 1);
+    }
+
+    function test_RevertWhen_NonMemberLeaves() public {
+        vm.prank(bob);
+        vm.expectRevert(Pool.NotMember.selector);
+        pool.leave();
+    }
+
+    function test_RevertWhen_PayingAfterLeaving() public {
+        _joinAlice();
+        vm.startPrank(alice);
+        pool.leave();
+        vm.expectRevert(Pool.NotMember.selector);
+        pool.payPremium(1);
+        vm.stopPrank();
+    }
+
+    // ------------------------------ admin ------------------------------
+
+    function test_OwnerCanChangePremiumForFuturePayments() public {
+        _joinAlice();
+        pool.setMonthlyPremium(150e6);
+
+        vm.prank(alice);
+        pool.payPremium(1);
+        assertEq(pool.getMember(alice).totalPaid, PREMIUM + 150e6);
+    }
+
+    function test_RevertWhen_NonOwnerChangesPremium() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        pool.setMonthlyPremium(1);
+    }
+
+    function test_RevertWhen_PremiumSetToZero() public {
+        vm.expectRevert(Pool.ZeroPremium.selector);
+        pool.setMonthlyPremium(0);
     }
 }
