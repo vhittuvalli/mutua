@@ -37,6 +37,9 @@ contract Pool is Ownable {
     uint256 public constant PENALTY_AT_FAULT = 3_000; // 30%
     uint256 public constant SIZE_PENALTY_AT_FAULT = 4_000; // up to +40%
     uint256 public constant PENALTY_DENIED = 5_000; // 50%: the jury judged it not genuine
+    /// @notice Share of a year's surplus (premiums - payouts) returned to members. The rest
+    ///         stays in the pool as a reserve for bad years.
+    uint256 public constant REFUND_SHARE_BPS = 5_000; // 50%
 
     struct Car {
         bytes32 vinHash; // keccak256 of the VIN, so the raw VIN is never public
@@ -78,6 +81,13 @@ contract Pool is Ownable {
     ///         every payment and penalty, so refunds never need to loop over all members.
     mapping(uint256 => uint256) public totalWeight;
 
+    mapping(uint256 => bool) public epochFinalized;
+    /// @notice epoch => total money set aside for that year's refunds.
+    mapping(uint256 => uint256) public refundPot;
+    mapping(uint256 => mapping(address => bool)) public refundClaimed;
+    /// @notice Refund money set aside but not yet collected. Claims can't touch it.
+    uint256 public reservedForRefunds;
+
     mapping(address => Member) private members;
     /// @notice Which member currently insures a given car (prevents double-insuring one car).
     mapping(bytes32 => address) public vinOwner;
@@ -91,6 +101,8 @@ contract Pool is Ownable {
     event ClaimsContractSet(address claimsContract);
     event PaidOut(address indexed to, uint256 requested, uint256 paid);
     event DrivingOracleSet(address oracle);
+    event EpochFinalized(uint256 indexed epoch, uint256 surplus, uint256 refundPot);
+    event RefundClaimed(uint256 indexed epoch, address indexed member, uint256 amount);
     event SafetyPenalty(uint256 indexed epoch, address indexed member, uint256 points, uint256 newScore);
 
     error ZeroAddress();
@@ -105,6 +117,11 @@ contract Pool is Ownable {
     error OnlyClaims();
     error OnlyOracle();
     error InvalidPenalty();
+    error EpochNotOver();
+    error AlreadyFinalized();
+    error NotFinalized();
+    error AlreadyClaimed();
+    error NothingToRefund();
 
     constructor(IERC20 _stablecoin, uint256 _monthlyPremium) Ownable(msg.sender) {
         if (address(_stablecoin) == address(0)) revert ZeroAddress();
@@ -218,7 +235,7 @@ contract Pool is Ownable {
     /// @notice Pay an approved claim, capped at MAX_CLAIM_SHARE_BPS of the pool.
     /// @return paid What was actually sent (less than `requested` if the cap applied).
     function payClaim(address to, uint256 requested) external onlyClaims returns (uint256 paid) {
-        uint256 cap = stablecoin.balanceOf(address(this)) * MAX_CLAIM_SHARE_BPS / 10_000;
+        uint256 cap = availableBalance() * MAX_CLAIM_SHARE_BPS / 10_000;
         paid = requested < cap ? requested : cap;
         epochPayouts[currentEpoch()] += paid;
         emit PaidOut(to, requested, paid);
@@ -228,8 +245,8 @@ contract Pool is Ownable {
     /// @notice Pay a juror their reward for voting with the majority. Pays whatever is left
     ///         if the pool is nearly empty, rather than blocking the claim's resolution.
     function payReward(address to, uint256 amount) external onlyClaims {
-        uint256 balance = stablecoin.balanceOf(address(this));
-        uint256 paid = amount < balance ? amount : balance;
+        uint256 available = availableBalance();
+        uint256 paid = amount < available ? amount : available;
         epochPayouts[currentEpoch()] += paid;
         emit PaidOut(to, amount, paid);
         if (paid > 0) stablecoin.safeTransfer(to, paid);
@@ -262,6 +279,47 @@ contract Pool is Ownable {
         if (msg.sender != drivingOracle) revert OnlyOracle();
         if (points == 0 || points > MAX_SCORE) revert InvalidPenalty();
         _addPenalty(member, points);
+    }
+
+    // ------------------------------------------------------------------
+    // Year-end refunds
+    // ------------------------------------------------------------------
+
+    /// @notice Close a finished policy year and set aside its refund pot. Anyone can call.
+    /// @dev pot = REFUND_SHARE_BPS x max(0, premiums - payouts) for that year, limited to money
+    ///      the pool actually has free. A year that paid out more than it took in refunds nothing.
+    function finalizeEpoch(uint256 epoch) external {
+        if (epoch >= currentEpoch()) revert EpochNotOver();
+        if (epochFinalized[epoch]) revert AlreadyFinalized();
+        epochFinalized[epoch] = true;
+
+        uint256 premiums = epochPremiums[epoch];
+        uint256 payouts = epochPayouts[epoch];
+        uint256 surplus = premiums > payouts ? premiums - payouts : 0;
+        uint256 pot = surplus * REFUND_SHARE_BPS / 10_000;
+        uint256 available = availableBalance();
+        if (pot > available) pot = available;
+        if (totalWeight[epoch] == 0) pot = 0; // nobody eligible (e.g. everyone scored 0)
+
+        refundPot[epoch] = pot;
+        reservedForRefunds += pot;
+        emit EpochFinalized(epoch, surplus, pot);
+    }
+
+    /// @notice Collect your refund for a finalized year:
+    ///         pot x (your premiums x your safety score) / (everyone's premiums x scores).
+    ///         Works even if you have since left the pool: you paid in that year.
+    function claimRefund(uint256 epoch) external returns (uint256 amount) {
+        if (!epochFinalized[epoch]) revert NotFinalized();
+        if (refundClaimed[epoch][msg.sender]) revert AlreadyClaimed();
+        if (refundPot[epoch] == 0) revert NothingToRefund(); // also avoids dividing by 0 weight
+        amount = refundPot[epoch] * refundWeight(epoch, msg.sender) / totalWeight[epoch];
+        if (amount == 0) revert NothingToRefund();
+
+        refundClaimed[epoch][msg.sender] = true;
+        reservedForRefunds -= amount;
+        emit RefundClaimed(epoch, msg.sender, amount);
+        stablecoin.safeTransfer(msg.sender, amount);
     }
 
     // ------------------------------------------------------------------
@@ -304,6 +362,11 @@ contract Pool is Ownable {
     ///         `totalWeight`: premiums paid that year x safety score.
     function refundWeight(uint256 epoch, address member) public view returns (uint256) {
         return premiumsIn[epoch][member] * safetyScore(epoch, member);
+    }
+
+    /// @notice Money available for claims: the balance minus uncollected refunds.
+    function availableBalance() public view returns (uint256) {
+        return stablecoin.balanceOf(address(this)) - reservedForRefunds;
     }
 
     /// @notice Total stablecoin held by the pool.
