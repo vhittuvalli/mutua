@@ -341,4 +341,60 @@ contract PoolTest is Test {
         pool.leave();
         assertFalse(pool.wasCoveredAt(alice, joinTime));
     }
+
+    // ----------------------------- payouts -----------------------------
+
+    function test_SetClaimsContractOnce() public {
+        address claimsAddr = makeAddr("claims");
+        vm.expectEmit(address(pool));
+        emit Pool.ClaimsContractSet(claimsAddr);
+        pool.setClaimsContract(claimsAddr);
+        assertEq(pool.claimsContract(), claimsAddr);
+
+        vm.expectRevert(Pool.ClaimsAlreadySet.selector);
+        pool.setClaimsContract(makeAddr("evil"));
+    }
+
+    function test_RevertWhen_NonOwnerSetsClaims() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        pool.setClaimsContract(alice);
+    }
+
+    function test_RevertWhen_ClaimsSetToZero() public {
+        vm.expectRevert(Pool.ZeroAddress.selector);
+        pool.setClaimsContract(address(0));
+    }
+
+    function test_RevertWhen_NonClaimsPaysOut() public {
+        pool.setClaimsContract(makeAddr("claims"));
+        _joinAlice();
+        vm.prank(alice);
+        vm.expectRevert(Pool.OnlyClaims.selector);
+        pool.payClaim(alice, 1);
+    }
+
+    function test_PayClaimPaysInFullUnderCap() public {
+        address claimsAddr = makeAddr("claims");
+        pool.setClaimsContract(claimsAddr);
+        usdc.mint(address(pool), 10_000e6);
+
+        vm.prank(claimsAddr);
+        uint256 paid = pool.payClaim(bob, 2_000e6); // 20% of pool
+        assertEq(paid, 2_000e6);
+        assertEq(usdc.balanceOf(bob), 10_000e6 + 2_000e6);
+    }
+
+    function test_PayClaimIsCappedAtQuarterOfPool() public {
+        address claimsAddr = makeAddr("claims");
+        pool.setClaimsContract(claimsAddr);
+        usdc.mint(address(pool), 10_000e6);
+
+        vm.expectEmit(address(pool));
+        emit Pool.PaidOut(bob, 8_000e6, 2_500e6);
+        vm.prank(claimsAddr);
+        uint256 paid = pool.payClaim(bob, 8_000e6);
+        assertEq(paid, 2_500e6);
+        assertEq(pool.poolBalance(), 7_500e6);
+    }
 }
