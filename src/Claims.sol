@@ -22,11 +22,15 @@ contract Claims {
     uint256 public constant JURY_SIZE = 5;
     /// @notice How long a jury has to vote once selected.
     uint256 public constant VOTING_PERIOD = 3 days;
+    /// @notice Minimum votes for a decision to count (a majority of the jury).
+    uint256 public constant QUORUM = 3;
 
     enum Status {
         None, // claim id does not exist
         Pending, // filed, waiting for a jury to be selected
         Voting, // jury selected, votes being cast
+        Approved, // jury approved the claim (payout happens in stage 5)
+        Denied, // jury rejected the claim
         Withdrawn // cancelled by the claimant before a decision
     }
 
@@ -38,6 +42,7 @@ contract Claims {
         uint256 amount; // requested payout, in stablecoin units
         string evidenceCid; // IPFS content id of photos / police report
         Status status;
+        bool claimantAtFault; // jury's verdict on fault; feeds the safety score in stage 5
     }
 
     /// @notice Jury state for one claim.
@@ -45,7 +50,16 @@ contract Claims {
         uint64 seedBlock; // block whose hash picks the jurors (a block after filing)
         uint64 votingEnds;
         uint32 round; // increments if a jury has to be re-drawn
-        address[] members;
+        uint8 approveVotes;
+        uint8 denyVotes;
+        uint8 faultVotes; // votes saying the claimant caused the accident
+    }
+
+    /// @notice One juror's vote on one claim.
+    struct Ballot {
+        bool voted;
+        bool approve;
+        bool claimantAtFault;
     }
 
     Pool public immutable pool;
@@ -55,6 +69,10 @@ contract Claims {
     uint256 public claimCount;
     mapping(uint256 => Claim) private claims;
     mapping(uint256 => Jury) private juries;
+    /// @dev claimId => round => jurors. Kept per round so stage 5 can reward/slash every juror.
+    mapping(uint256 => mapping(uint32 => address[])) private juryMembers;
+    /// @dev claimId => round => juror => ballot.
+    mapping(uint256 => mapping(uint32 => mapping(address => Ballot))) private ballots;
     /// @notice The claimant's currently open claim (0 if none). One open claim at a time.
     mapping(address => uint256) public openClaimOf;
 
@@ -73,6 +91,10 @@ contract Claims {
     event JurorRegistered(address indexed juror);
     event JurySelected(uint256 indexed claimId, uint32 round, address[] jury, uint64 votingEnds);
     event JurySeedExpired(uint256 indexed claimId, uint64 newSeedBlock);
+    event VoteCast(uint256 indexed claimId, address indexed juror, bool approve, bool claimantAtFault);
+    event ClaimResolved(
+        uint256 indexed claimId, bool approved, bool claimantAtFault, uint8 approveVotes, uint8 denyVotes
+    );
     event JurorUnregistered(address indexed juror);
 
     error ZeroAddress();
@@ -91,6 +113,12 @@ contract Claims {
     error JurorBusy();
     error SeedNotReady();
     error NotEnoughJurors();
+    error NotVoting();
+    error VotingClosed();
+    error VotingStillOpen();
+    error NotOnJury();
+    error AlreadyVoted();
+    error QuorumNotReached();
 
     constructor(Pool _pool) {
         if (address(_pool) == address(0)) revert ZeroAddress();
@@ -167,7 +195,8 @@ contract Claims {
             filedAt: SafeCast.toUint64(block.timestamp),
             amount: amount,
             evidenceCid: evidenceCid,
-            status: Status.Pending
+            status: Status.Pending,
+            claimantAtFault: false
         });
         openClaimOf[msg.sender] = claimId;
         // Jurors are picked from the hash of a *later* block, which nobody knows yet.
@@ -202,7 +231,7 @@ contract Claims {
         address[] memory picked = _drawJurors(seed, c.claimant);
 
         for (uint256 i; i < picked.length; i++) {
-            j.members.push(picked[i]);
+            juryMembers[claimId][j.round].push(picked[i]);
             activeAssignments[picked[i]]++;
         }
         j.votingEnds = SafeCast.toUint64(block.timestamp + VOTING_PERIOD);
@@ -220,7 +249,7 @@ contract Claims {
         address[] memory candidates = jurors;
         uint256 remaining = candidates.length;
         picked = new address[](JURY_SIZE);
-        uint256 count;
+        uint256 count = 0;
 
         while (count < JURY_SIZE && remaining > 0) {
             uint256 i = seed % remaining;
@@ -230,10 +259,76 @@ contract Claims {
             candidates[i] = candidates[remaining - 1];
             remaining--;
 
+            // External call in a loop is safe here: `pool` is our own immutable contract.
             if (candidate == claimant || !pool.isCovered(candidate)) continue;
             picked[count++] = candidate;
         }
         if (count < JURY_SIZE) revert NotEnoughJurors();
+    }
+
+    // ------------------------------------------------------------------
+    // Voting
+    // ------------------------------------------------------------------
+
+    /// @notice Cast your vote as a juror on this claim.
+    /// @param approve True if the claim is genuine and should be paid.
+    /// @param claimantAtFault True if the claimant caused the accident. Asked separately from
+    ///        `approve`: an at-fault driver can still have a genuine claim, but fault lowers
+    ///        their safety score (stage 5).
+    function vote(uint256 claimId, bool approve, bool claimantAtFault) external {
+        if (claims[claimId].status != Status.Voting) revert NotVoting();
+        Jury storage j = juries[claimId];
+        if (block.timestamp >= j.votingEnds) revert VotingClosed();
+        if (!_isOnJury(claimId, j.round, msg.sender)) revert NotOnJury();
+        Ballot storage b = ballots[claimId][j.round][msg.sender];
+        if (b.voted) revert AlreadyVoted();
+
+        b.voted = true;
+        b.approve = approve;
+        b.claimantAtFault = claimantAtFault;
+        if (approve) j.approveVotes++;
+        else j.denyVotes++;
+        if (claimantAtFault) j.faultVotes++;
+
+        emit VoteCast(claimId, msg.sender, approve, claimantAtFault);
+    }
+
+    /// @notice Close voting and record the verdict. Anyone can call it once every juror has
+    ///         voted, or once the voting period is over.
+    /// @dev Majority of votes cast decides. A tie (possible only if a juror didn't vote) is a
+    ///      denial: the claimant has to convince a majority.
+    function resolve(uint256 claimId) external {
+        Claim storage c = claims[claimId];
+        if (c.status != Status.Voting) revert NotVoting();
+        Jury storage j = juries[claimId];
+        uint256 votesCast = uint256(j.approveVotes) + j.denyVotes;
+        if (votesCast < JURY_SIZE && block.timestamp < j.votingEnds) revert VotingStillOpen();
+        if (votesCast < QUORUM) revert QuorumNotReached();
+
+        _releaseJury(claimId, j.round);
+
+        bool approved = j.approveVotes > j.denyVotes;
+        c.status = approved ? Status.Approved : Status.Denied;
+        c.claimantAtFault = uint256(j.faultVotes) * 2 > votesCast;
+        delete openClaimOf[c.claimant];
+
+        emit ClaimResolved(claimId, approved, c.claimantAtFault, j.approveVotes, j.denyVotes);
+    }
+
+    /// @dev Lets every juror of this round take new juries again (and unstake).
+    function _releaseJury(uint256 claimId, uint32 round) internal {
+        address[] storage members = juryMembers[claimId][round];
+        for (uint256 i; i < members.length; i++) {
+            activeAssignments[members[i]]--;
+        }
+    }
+
+    function _isOnJury(uint256 claimId, uint32 round, address account) internal view returns (bool) {
+        address[] storage members = juryMembers[claimId][round];
+        for (uint256 i; i < members.length; i++) {
+            if (members[i] == account) return true;
+        }
+        return false;
     }
 
     /// @notice Cancel your own pending claim (e.g. you entered the wrong amount).
@@ -255,7 +350,16 @@ contract Claims {
         returns (address[] memory members, uint64 seedBlock, uint64 votingEnds, uint32 round)
     {
         Jury storage j = juries[claimId];
-        return (j.members, j.seedBlock, j.votingEnds, j.round);
+        return (juryMembers[claimId][j.round], j.seedBlock, j.votingEnds, j.round);
+    }
+
+    function getTally(uint256 claimId) external view returns (uint8 approveVotes, uint8 denyVotes, uint8 faultVotes) {
+        Jury storage j = juries[claimId];
+        return (j.approveVotes, j.denyVotes, j.faultVotes);
+    }
+
+    function getBallot(uint256 claimId, uint32 round, address juror) external view returns (Ballot memory) {
+        return ballots[claimId][round][juror];
     }
 
     function getClaim(uint256 claimId) external view returns (Claim memory) {
