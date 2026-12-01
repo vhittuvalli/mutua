@@ -171,6 +171,45 @@ contract ClaimsTest is Test {
         assertEq(uint8(claims.getClaim(42).status), uint8(Claims.Status.None));
     }
 
+    // ----------------------------- withdraw ------------------------------
+
+    function test_WithdrawFreesSlotForCorrectedClaim() public {
+        uint256 first = _file(t0, 250e6); // typo: meant 2,500
+        vm.expectEmit(address(claims));
+        emit Claims.ClaimWithdrawn(first, alice);
+        vm.prank(alice);
+        claims.withdrawClaim(first);
+
+        assertEq(uint8(claims.getClaim(first).status), uint8(Claims.Status.Withdrawn));
+        assertEq(claims.openClaimOf(alice), 0);
+
+        uint256 second = _file(t0, 2_500e6);
+        assertEq(second, 2);
+        assertEq(claims.openClaimOf(alice), 2);
+    }
+
+    function test_RevertWhen_WithdrawingSomeoneElsesClaim() public {
+        uint256 id = _file(t0, 1_000e6);
+        vm.prank(bob);
+        vm.expectRevert(Claims.NotClaimant.selector);
+        claims.withdrawClaim(id);
+    }
+
+    function test_RevertWhen_WithdrawingTwice() public {
+        uint256 id = _file(t0, 1_000e6);
+        vm.startPrank(alice);
+        claims.withdrawClaim(id);
+        vm.expectRevert(Claims.NotPending.selector);
+        claims.withdrawClaim(id);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_WithdrawingNonexistentClaim() public {
+        vm.prank(alice);
+        vm.expectRevert(Claims.NotClaimant.selector);
+        claims.withdrawClaim(99);
+    }
+
     // ------------------------------- fuzz --------------------------------
 
     function testFuzz_AmountBounds(uint256 amount) public {

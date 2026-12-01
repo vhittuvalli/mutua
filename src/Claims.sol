@@ -14,7 +14,8 @@ contract Claims {
 
     enum Status {
         None, // claim id does not exist
-        Pending // filed, waiting for a decision
+        Pending, // filed, waiting for a decision
+        Withdrawn // cancelled by the claimant before a decision
     }
 
     struct Claim {
@@ -39,6 +40,8 @@ contract Claims {
         uint256 indexed claimId, address indexed claimant, uint64 accidentTime, uint256 amount, string evidenceCid
     );
 
+    event ClaimWithdrawn(uint256 indexed claimId, address indexed claimant);
+
     error ZeroAddress();
     error NotMember();
     error AccidentInFuture();
@@ -47,6 +50,8 @@ contract Claims {
     error InvalidAmount();
     error MissingEvidence();
     error ClaimAlreadyOpen();
+    error NotClaimant();
+    error NotPending();
 
     constructor(Pool _pool) {
         if (address(_pool) == address(0)) revert ZeroAddress();
@@ -84,6 +89,19 @@ contract Claims {
         openClaimOf[msg.sender] = claimId;
 
         emit ClaimFiled(claimId, msg.sender, SafeCast.toUint64(accidentTime), amount, evidenceCid);
+    }
+
+    /// @notice Cancel your own pending claim (e.g. you entered the wrong amount).
+    ///         Frees you to file a corrected claim, still within the 30-day window.
+    function withdrawClaim(uint256 claimId) external {
+        Claim storage c = claims[claimId];
+        if (c.claimant != msg.sender) revert NotClaimant();
+        if (c.status != Status.Pending) revert NotPending();
+
+        c.status = Status.Withdrawn;
+        delete openClaimOf[msg.sender];
+
+        emit ClaimWithdrawn(claimId, msg.sender);
     }
 
     function getClaim(uint256 claimId) external view returns (Claim memory) {
