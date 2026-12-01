@@ -123,4 +123,70 @@ contract PoolTest is Test {
     function test_NonMemberIsNotCovered() public view {
         assertFalse(pool.isCovered(bob));
     }
+
+    // ---------------------------- premiums -----------------------------
+
+    function test_PayPremiumExtendsFromPaidUntil() public {
+        _joinAlice();
+        uint64 before = pool.getMember(alice).paidUntil;
+
+        // Pay early: new months stack on top of the existing coverage.
+        vm.warp(block.timestamp + 10 days);
+        vm.prank(alice);
+        pool.payPremium(3);
+
+        Pool.Member memory m = pool.getMember(alice);
+        assertEq(m.paidUntil, before + 3 * pool.PERIOD());
+        assertEq(m.totalPaid, 4 * PREMIUM);
+        assertEq(pool.poolBalance(), 4 * PREMIUM);
+    }
+
+    function test_PayAfterLapseRestartsFromNow() public {
+        _joinAlice();
+        vm.warp(block.timestamp + 45 days); // 15 days uncovered
+        assertFalse(pool.isCovered(alice));
+
+        vm.prank(alice);
+        pool.payPremium(1);
+
+        // No back-dating: the uncovered gap is not paid for and not covered.
+        assertEq(pool.getMember(alice).paidUntil, block.timestamp + pool.PERIOD());
+        assertTrue(pool.isCovered(alice));
+    }
+
+    function test_RevertWhen_NonMemberPays() public {
+        vm.prank(bob);
+        vm.expectRevert(Pool.NotMember.selector);
+        pool.payPremium(1);
+    }
+
+    function test_RevertWhen_MonthsOutOfRange() public {
+        _joinAlice();
+        vm.startPrank(alice);
+        vm.expectRevert(Pool.InvalidMonths.selector);
+        pool.payPremium(0);
+        vm.expectRevert(Pool.InvalidMonths.selector);
+        pool.payPremium(13);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_PrepayingMoreThanAYearAhead() public {
+        _joinAlice(); // 1 month paid
+        vm.startPrank(alice);
+        pool.payPremium(11); // exactly 12 months ahead: allowed
+        vm.expectRevert(Pool.PrepaidTooFar.selector);
+        pool.payPremium(1);
+        vm.stopPrank();
+        assertEq(pool.poolBalance(), 12 * PREMIUM); // failed payment took no money
+    }
+
+    function testFuzz_PremiumMath(uint8 rawMonths) public {
+        uint256 months = bound(rawMonths, 1, 11);
+        _joinAlice();
+        vm.prank(alice);
+        pool.payPremium(months);
+        assertEq(pool.poolBalance(), (months + 1) * PREMIUM);
+        assertEq(usdc.balanceOf(alice), 10_000e6 - (months + 1) * PREMIUM);
+        assertEq(pool.getMember(alice).paidUntil, block.timestamp + (months + 1) * pool.PERIOD());
+    }
 }

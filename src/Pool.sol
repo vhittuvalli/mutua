@@ -14,6 +14,11 @@ contract Pool is Ownable {
 
     /// @notice Length of one coverage period ("month").
     uint256 public constant PERIOD = 30 days;
+    /// @notice Max months that can be paid in one call.
+    uint256 public constant MAX_MONTHS_PER_PAYMENT = 12;
+    /// @notice Coverage can never be prepaid further than this ahead of now,
+    ///         so premium changes take effect within a year.
+    uint256 public constant MAX_PREPAID = 12 * PERIOD;
 
     struct Car {
         bytes32 vinHash; // keccak256 of the VIN, so the raw VIN is never public
@@ -49,6 +54,9 @@ contract Pool is Ownable {
     error AlreadyMember();
     error InvalidCar();
     error CarAlreadyRegistered();
+    error NotMember();
+    error InvalidMonths();
+    error PrepaidTooFar();
 
     constructor(IERC20 _stablecoin, uint256 _monthlyPremium) Ownable(msg.sender) {
         if (address(_stablecoin) == address(0)) revert ZeroAddress();
@@ -80,6 +88,21 @@ contract Pool is Ownable {
 
         emit Joined(msg.sender, vinHash, make, model, year, value);
         _collectPremium(members[msg.sender], 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Premiums
+    // ------------------------------------------------------------------
+
+    /// @notice Pay `months` of premium in advance. Extends coverage from the current
+    ///         paid-until date, or from now if coverage has lapsed.
+    function payPremium(uint256 months) external {
+        Member storage m = members[msg.sender];
+        if (!m.active) revert NotMember();
+        if (months == 0 || months > MAX_MONTHS_PER_PAYMENT) revert InvalidMonths();
+        _collectPremium(m, months);
+        // A revert here also undoes the transfer above (the whole transaction is atomic).
+        if (m.paidUntil > block.timestamp + MAX_PREPAID) revert PrepaidTooFar();
     }
 
     // ------------------------------------------------------------------
