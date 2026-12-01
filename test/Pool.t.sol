@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "forge-std/Test.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MockUSDC} from "../src/MockUSDC.sol";
+import {Pool} from "../src/Pool.sol";
+
+contract PoolTest is Test {
+    uint256 constant PREMIUM = 100e6; // $100 / month
+
+    MockUSDC usdc;
+    Pool pool;
+
+    address alice = makeAddr("alice");
+    address bob = makeAddr("bob");
+
+    bytes32 constant ALICE_VIN = keccak256("1HGCM82633A004352");
+    bytes32 constant BOB_VIN = keccak256("JH4KA8260MC000000");
+
+    function setUp() public {
+        usdc = new MockUSDC();
+        pool = new Pool(IERC20(address(usdc)), PREMIUM);
+
+        // Give each driver $10k of test money and approve the pool to pull premiums.
+        address[2] memory drivers = [alice, bob];
+        for (uint256 i; i < drivers.length; i++) {
+            usdc.mint(drivers[i], 10_000e6);
+            vm.prank(drivers[i]);
+            usdc.approve(address(pool), type(uint256).max);
+        }
+    }
+
+    function _joinAlice() internal {
+        vm.prank(alice);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 18_000e6);
+    }
+
+    // --------------------------- constructor ---------------------------
+
+    function test_RevertWhen_ZeroStablecoin() public {
+        vm.expectRevert(Pool.ZeroAddress.selector);
+        new Pool(IERC20(address(0)), PREMIUM);
+    }
+
+    function test_RevertWhen_ZeroPremium() public {
+        vm.expectRevert(Pool.ZeroPremium.selector);
+        new Pool(IERC20(address(usdc)), 0);
+    }
+
+    // ------------------------------ join -------------------------------
+
+    function test_JoinRegistersCarAndPaysFirstMonth() public {
+        _joinAlice();
+
+        Pool.Member memory m = pool.getMember(alice);
+        assertTrue(m.active);
+        assertEq(m.joinedAt, vm.getBlockTimestamp());
+        assertEq(m.paidUntil, vm.getBlockTimestamp() + pool.PERIOD());
+        assertEq(m.totalPaid, PREMIUM);
+        assertEq(m.car.vinHash, ALICE_VIN);
+        assertEq(m.car.make, "Honda");
+        assertEq(m.car.model, "Accord");
+        assertEq(m.car.year, 2019);
+        assertEq(m.car.value, 18_000e6);
+
+        assertEq(pool.vinOwner(ALICE_VIN), alice);
+        assertEq(pool.memberCount(), 1);
+        assertEq(pool.poolBalance(), PREMIUM);
+        assertEq(usdc.balanceOf(alice), 10_000e6 - PREMIUM);
+        assertTrue(pool.isCovered(alice));
+    }
+
+    function test_JoinEmitsEvents() public {
+        vm.expectEmit(address(pool));
+        emit Pool.Joined(alice, ALICE_VIN, "Honda", "Accord", 2019, 18_000e6);
+        vm.expectEmit(address(pool));
+        emit Pool.PremiumPaid(alice, 1, PREMIUM, uint64(vm.getBlockTimestamp() + pool.PERIOD()));
+        _joinAlice();
+    }
+
+    function test_RevertWhen_JoiningTwice() public {
+        _joinAlice();
+        vm.prank(alice);
+        vm.expectRevert(Pool.AlreadyMember.selector);
+        pool.join(BOB_VIN, "Toyota", "Camry", 2020, 20_000e6);
+    }
+
+    function test_RevertWhen_CarAlreadyInsuredBySomeoneElse() public {
+        _joinAlice();
+        vm.prank(bob);
+        vm.expectRevert(Pool.CarAlreadyRegistered.selector);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 18_000e6);
+    }
+
+    function test_RevertWhen_CarDetailsInvalid() public {
+        vm.startPrank(alice);
+        vm.expectRevert(Pool.InvalidCar.selector);
+        pool.join(bytes32(0), "Honda", "Accord", 2019, 18_000e6);
+        vm.expectRevert(Pool.InvalidCar.selector);
+        pool.join(ALICE_VIN, "Honda", "Accord", 0, 18_000e6);
+        vm.expectRevert(Pool.InvalidCar.selector);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 0);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_JoinWithoutApproval() public {
+        address carol = makeAddr("carol");
+        usdc.mint(carol, 1_000e6);
+        vm.prank(carol);
+        vm.expectRevert(); // ERC20 insufficient allowance
+        pool.join(keccak256("CAROLVIN"), "Ford", "Focus", 2015, 8_000e6);
+    }
+
+    function test_CoverageLapsesAfterOnePeriod() public {
+        _joinAlice();
+        vm.warp(vm.getBlockTimestamp() + pool.PERIOD() - 1);
+        assertTrue(pool.isCovered(alice));
+        vm.warp(vm.getBlockTimestamp() + 1);
+        assertFalse(pool.isCovered(alice));
+    }
+
+    function test_NonMemberIsNotCovered() public view {
+        assertFalse(pool.isCovered(bob));
+    }
+
+    // ---------------------------- premiums -----------------------------
+
+    function test_PayPremiumExtendsFromPaidUntil() public {
+        _joinAlice();
+        uint64 before = pool.getMember(alice).paidUntil;
+
+        // Pay early: new months stack on top of the existing coverage.
+        vm.warp(vm.getBlockTimestamp() + 10 days);
+        vm.prank(alice);
+        pool.payPremium(3);
+
+        Pool.Member memory m = pool.getMember(alice);
+        assertEq(m.paidUntil, before + 3 * pool.PERIOD());
+        assertEq(m.totalPaid, 4 * PREMIUM);
+        assertEq(pool.poolBalance(), 4 * PREMIUM);
+    }
+
+    function test_PayAfterLapseRestartsFromNow() public {
+        _joinAlice();
+        vm.warp(vm.getBlockTimestamp() + 45 days); // 15 days uncovered
+        assertFalse(pool.isCovered(alice));
+
+        vm.prank(alice);
+        pool.payPremium(1);
+
+        // No back-dating: the uncovered gap is not paid for and not covered.
+        assertEq(pool.getMember(alice).paidUntil, vm.getBlockTimestamp() + pool.PERIOD());
+        assertTrue(pool.isCovered(alice));
+    }
+
+    function test_RevertWhen_NonMemberPays() public {
+        vm.prank(bob);
+        vm.expectRevert(Pool.NotMember.selector);
+        pool.payPremium(1);
+    }
+
+    function test_RevertWhen_MonthsOutOfRange() public {
+        _joinAlice();
+        vm.startPrank(alice);
+        vm.expectRevert(Pool.InvalidMonths.selector);
+        pool.payPremium(0);
+        vm.expectRevert(Pool.InvalidMonths.selector);
+        pool.payPremium(13);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_PrepayingMoreThanAYearAhead() public {
+        _joinAlice(); // 1 month paid
+        vm.startPrank(alice);
+        pool.payPremium(11); // exactly 12 months ahead: allowed
+        vm.expectRevert(Pool.PrepaidTooFar.selector);
+        pool.payPremium(1);
+        vm.stopPrank();
+        assertEq(pool.poolBalance(), 12 * PREMIUM); // failed payment took no money
+    }
+
+    function testFuzz_PremiumMath(uint8 rawMonths) public {
+        uint256 months = bound(rawMonths, 1, 11);
+        _joinAlice();
+        vm.prank(alice);
+        pool.payPremium(months);
+        assertEq(pool.poolBalance(), (months + 1) * PREMIUM);
+        assertEq(usdc.balanceOf(alice), 10_000e6 - (months + 1) * PREMIUM);
+        assertEq(pool.getMember(alice).paidUntil, vm.getBlockTimestamp() + (months + 1) * pool.PERIOD());
+    }
+
+    // ------------------------------ leave ------------------------------
+
+    function test_LeaveEndsCoverageAndFreesCar() public {
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+
+        assertFalse(pool.getMember(alice).active);
+        assertFalse(pool.isCovered(alice));
+        assertEq(pool.vinOwner(ALICE_VIN), address(0));
+        assertEq(pool.memberCount(), 0);
+        assertEq(pool.poolBalance(), PREMIUM); // premium stays in the pool
+    }
+
+    function test_LeftCarCanBeRegisteredByNewOwner() public {
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+
+        // Alice sold the car to Bob.
+        vm.prank(bob);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 17_000e6);
+        assertEq(pool.vinOwner(ALICE_VIN), bob);
+    }
+
+    function test_MemberCanRejoinAfterLeaving() public {
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+        _joinAlice();
+
+        Pool.Member memory m = pool.getMember(alice);
+        assertTrue(m.active);
+        assertEq(m.totalPaid, PREMIUM); // reset on rejoin
+        assertEq(pool.memberCount(), 1);
+    }
+
+    function test_RevertWhen_NonMemberLeaves() public {
+        vm.prank(bob);
+        vm.expectRevert(Pool.NotMember.selector);
+        pool.leave();
+    }
+
+    function test_RevertWhen_PayingAfterLeaving() public {
+        _joinAlice();
+        vm.startPrank(alice);
+        pool.leave();
+        vm.expectRevert(Pool.NotMember.selector);
+        pool.payPremium(1);
+        vm.stopPrank();
+    }
+
+    // ------------------------------ admin ------------------------------
+
+    function test_OwnerCanChangePremiumForFuturePayments() public {
+        _joinAlice();
+        pool.setMonthlyPremium(150e6);
+
+        vm.prank(alice);
+        pool.payPremium(1);
+        assertEq(pool.getMember(alice).totalPaid, PREMIUM + 150e6);
+    }
+
+    function test_RevertWhen_NonOwnerChangesPremium() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        pool.setMonthlyPremium(1);
+    }
+
+    function test_RevertWhen_PremiumSetToZero() public {
+        vm.expectRevert(Pool.ZeroPremium.selector);
+        pool.setMonthlyPremium(0);
+    }
+}

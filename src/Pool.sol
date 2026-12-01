@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+
+/// @title Mutua Pool
+/// @notice Shared insurance pool. Drivers join by registering a car and paying a
+///         monthly premium in a stablecoin. All premiums sit in this contract and
+///         later fund claim payouts (stage 3+) and year-end refunds (stage 5).
+contract Pool is Ownable {
+    using SafeERC20 for IERC20;
+
+    /// @notice Length of one coverage period ("month").
+    uint256 public constant PERIOD = 30 days;
+    /// @notice Max months that can be paid in one call.
+    uint256 public constant MAX_MONTHS_PER_PAYMENT = 12;
+    /// @notice Coverage can never be prepaid further than this ahead of now,
+    ///         so premium changes take effect within a year.
+    uint256 public constant MAX_PREPAID = 12 * PERIOD;
+
+    struct Car {
+        bytes32 vinHash; // keccak256 of the VIN, so the raw VIN is never public
+        string make;
+        string model;
+        uint16 year;
+        uint256 value; // estimated car value, in stablecoin units
+    }
+
+    struct Member {
+        bool active;
+        uint64 joinedAt;
+        uint64 paidUntil; // coverage is valid while block.timestamp < paidUntil
+        uint256 totalPaid; // premiums paid since (re)joining
+        Car car;
+    }
+
+    IERC20 public immutable stablecoin;
+    uint256 public monthlyPremium;
+    uint256 public memberCount;
+
+    mapping(address => Member) private members;
+    /// @notice Which member currently insures a given car (prevents double-insuring one car).
+    mapping(bytes32 => address) public vinOwner;
+
+    event Joined(
+        address indexed member, bytes32 indexed vinHash, string make, string model, uint16 year, uint256 value
+    );
+    event PremiumPaid(address indexed member, uint256 months, uint256 amount, uint64 paidUntil);
+    event Left(address indexed member, bytes32 indexed vinHash);
+    event MonthlyPremiumUpdated(uint256 oldPremium, uint256 newPremium);
+
+    error ZeroAddress();
+    error ZeroPremium();
+    error AlreadyMember();
+    error InvalidCar();
+    error CarAlreadyRegistered();
+    error NotMember();
+    error InvalidMonths();
+    error PrepaidTooFar();
+
+    constructor(IERC20 _stablecoin, uint256 _monthlyPremium) Ownable(msg.sender) {
+        if (address(_stablecoin) == address(0)) revert ZeroAddress();
+        if (_monthlyPremium == 0) revert ZeroPremium();
+        stablecoin = _stablecoin;
+        monthlyPremium = _monthlyPremium;
+        emit MonthlyPremiumUpdated(0, _monthlyPremium);
+    }
+
+    // ------------------------------------------------------------------
+    // Joining
+    // ------------------------------------------------------------------
+
+    /// @notice Join the pool with one car and pay the first month's premium.
+    /// @dev Caller must first `approve` this contract to spend `monthlyPremium`.
+    function join(bytes32 vinHash, string calldata make, string calldata model, uint16 year, uint256 value) external {
+        if (members[msg.sender].active) revert AlreadyMember();
+        if (vinHash == bytes32(0) || year == 0 || value == 0) revert InvalidCar();
+        if (vinOwner[vinHash] != address(0)) revert CarAlreadyRegistered();
+
+        members[msg.sender] = Member({
+            active: true,
+            joinedAt: SafeCast.toUint64(block.timestamp),
+            paidUntil: SafeCast.toUint64(block.timestamp),
+            totalPaid: 0,
+            car: Car({vinHash: vinHash, make: make, model: model, year: year, value: value})
+        });
+        vinOwner[vinHash] = msg.sender;
+        memberCount++;
+
+        emit Joined(msg.sender, vinHash, make, model, year, value);
+        _collectPremium(members[msg.sender], 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Premiums
+    // ------------------------------------------------------------------
+
+    /// @notice Pay `months` of premium in advance. Extends coverage from the current
+    ///         paid-until date, or from now if coverage has lapsed.
+    function payPremium(uint256 months) external {
+        Member storage m = members[msg.sender];
+        if (!m.active) revert NotMember();
+        if (months == 0 || months > MAX_MONTHS_PER_PAYMENT) revert InvalidMonths();
+        _collectPremium(m, months);
+        // A revert here also undoes the transfer above (the whole transaction is atomic).
+        if (m.paidUntil > block.timestamp + MAX_PREPAID) revert PrepaidTooFar();
+    }
+
+    // ------------------------------------------------------------------
+    // Leaving
+    // ------------------------------------------------------------------
+
+    /// @notice Leave the pool. Coverage ends immediately and the car is freed so it can be
+    ///         registered again. Premiums already paid stay in the pool (no refund): that money
+    ///         was backing everyone's risk during the period it covered.
+    function leave() external {
+        Member storage m = members[msg.sender];
+        if (!m.active) revert NotMember();
+
+        bytes32 vinHash = m.car.vinHash;
+        m.active = false;
+        m.paidUntil = SafeCast.toUint64(block.timestamp);
+        delete vinOwner[vinHash];
+        memberCount--;
+
+        emit Left(msg.sender, vinHash);
+    }
+
+    // ------------------------------------------------------------------
+    // Admin
+    // ------------------------------------------------------------------
+
+    /// @notice Change the flat monthly premium. Applies to future payments only.
+    /// @dev Temporary: stage 7 replaces the flat premium with risk-based pricing.
+    function setMonthlyPremium(uint256 newPremium) external onlyOwner {
+        if (newPremium == 0) revert ZeroPremium();
+        uint256 oldPremium = monthlyPremium;
+        monthlyPremium = newPremium;
+        emit MonthlyPremiumUpdated(oldPremium, newPremium);
+    }
+
+    // ------------------------------------------------------------------
+    // Views
+    // ------------------------------------------------------------------
+
+    /// @notice True if `account` is a member with paid-up coverage right now.
+    function isCovered(address account) public view returns (bool) {
+        Member storage m = members[account];
+        return m.active && block.timestamp < m.paidUntil;
+    }
+
+    function getMember(address account) external view returns (Member memory) {
+        return members[account];
+    }
+
+    /// @notice Total stablecoin held by the pool.
+    function poolBalance() external view returns (uint256) {
+        return stablecoin.balanceOf(address(this));
+    }
+
+    // ------------------------------------------------------------------
+    // Internal
+    // ------------------------------------------------------------------
+
+    /// @dev Extends coverage by `months` periods and pulls the premium from the caller.
+    ///      If coverage already lapsed, the new period starts now (no back-dating).
+    function _collectPremium(Member storage m, uint256 months) internal {
+        uint256 amount = monthlyPremium * months;
+        uint256 start = m.paidUntil > block.timestamp ? m.paidUntil : block.timestamp;
+        m.paidUntil = SafeCast.toUint64(start + months * PERIOD);
+        m.totalPaid += amount;
+
+        emit PremiumPaid(msg.sender, months, amount, m.paidUntil);
+        // Interaction last (checks-effects-interactions).
+        stablecoin.safeTransferFrom(msg.sender, address(this), amount);
+    }
+}
