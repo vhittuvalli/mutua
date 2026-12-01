@@ -264,4 +264,81 @@ contract PoolTest is Test {
         vm.expectRevert(Pool.ZeroPremium.selector);
         pool.setMonthlyPremium(0);
     }
+
+    // ------------------------- coverage history ------------------------
+
+    function test_CoveredSinceSetOnJoin() public {
+        _joinAlice();
+        assertEq(pool.getMember(alice).coveredSince, vm.getBlockTimestamp());
+    }
+
+    function test_EarlyPaymentKeepsCoveredSince() public {
+        _joinAlice();
+        uint64 since = pool.getMember(alice).coveredSince;
+        vm.warp(vm.getBlockTimestamp() + 10 days);
+        vm.prank(alice);
+        pool.payPremium(1);
+        assertEq(pool.getMember(alice).coveredSince, since);
+    }
+
+    function test_LatePaymentResetsCoveredSince() public {
+        _joinAlice();
+        vm.warp(vm.getBlockTimestamp() + 45 days);
+        vm.prank(alice);
+        pool.payPremium(1);
+        assertEq(pool.getMember(alice).coveredSince, vm.getBlockTimestamp());
+    }
+
+    function test_WasCoveredAt() public {
+        uint256 joinTime = vm.getBlockTimestamp();
+        _joinAlice(); // covered [join, join + 30d)
+
+        assertFalse(pool.wasCoveredAt(alice, joinTime - 1)); // before joining
+        assertTrue(pool.wasCoveredAt(alice, joinTime));
+        assertTrue(pool.wasCoveredAt(alice, joinTime + 29 days));
+        assertFalse(pool.wasCoveredAt(alice, joinTime + 30 days)); // paidUntil is exclusive
+    }
+
+    function test_GapDuringLapseIsNotCovered() public {
+        uint256 joinTime = vm.getBlockTimestamp();
+        _joinAlice(); // covered until join + 30d
+        vm.warp(joinTime + 45 days); // lapsed for 15 days
+        vm.prank(alice);
+        pool.payPremium(1);
+
+        assertFalse(pool.wasCoveredAt(alice, joinTime + 40 days)); // inside the gap
+        assertTrue(pool.wasCoveredAt(alice, joinTime + 50 days)); // new coverage
+        assertTrue(pool.wasCoveredAt(alice, joinTime + 25 days)); // previous stretch still counts
+    }
+
+    function test_OnlyOnePreviousStretchIsRemembered() public {
+        uint256 joinTime = vm.getBlockTimestamp();
+        _joinAlice(); // stretch A: [0, 30d)
+        vm.warp(joinTime + 40 days);
+        vm.prank(alice);
+        pool.payPremium(1); // stretch B: [40d, 70d)
+        vm.warp(joinTime + 80 days);
+        vm.prank(alice);
+        pool.payPremium(1); // stretch C: [80d, 110d)
+
+        assertFalse(pool.wasCoveredAt(alice, joinTime + 10 days)); // A forgotten (too old to claim anyway)
+        assertTrue(pool.wasCoveredAt(alice, joinTime + 50 days)); // B
+        assertTrue(pool.wasCoveredAt(alice, joinTime + 90 days)); // C
+        assertFalse(pool.wasCoveredAt(alice, joinTime + 75 days)); // gap between B and C
+    }
+
+    function test_JoinDoesNotCreateAPreviousStretch() public {
+        _joinAlice();
+        Pool.Member memory m = pool.getMember(alice);
+        assertEq(m.prevCoveredSince, 0);
+        assertEq(m.prevPaidUntil, 0);
+    }
+
+    function test_NotCoveredAfterLeaving() public {
+        uint256 joinTime = vm.getBlockTimestamp();
+        _joinAlice();
+        vm.prank(alice);
+        pool.leave();
+        assertFalse(pool.wasCoveredAt(alice, joinTime));
+    }
 }

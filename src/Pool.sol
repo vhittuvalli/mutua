@@ -32,7 +32,10 @@ contract Pool is Ownable {
     struct Member {
         bool active;
         uint64 joinedAt;
+        uint64 coveredSince; // start of the current unbroken coverage (resets after a lapse)
         uint64 paidUntil; // coverage is valid while block.timestamp < paidUntil
+        uint64 prevCoveredSince; // previous coverage stretch, kept so an accident just
+        uint64 prevPaidUntil; //    before a lapse can still be claimed after renewing
         uint256 totalPaid; // premiums paid since (re)joining
         Car car;
     }
@@ -83,7 +86,10 @@ contract Pool is Ownable {
         members[msg.sender] = Member({
             active: true,
             joinedAt: SafeCast.toUint64(block.timestamp),
+            coveredSince: SafeCast.toUint64(block.timestamp),
             paidUntil: SafeCast.toUint64(block.timestamp),
+            prevCoveredSince: 0,
+            prevPaidUntil: 0,
             totalPaid: 0,
             car: Car({vinHash: vinHash, make: make, model: model, year: year, value: value})
         });
@@ -152,6 +158,19 @@ contract Pool is Ownable {
         return m.active && block.timestamp < m.paidUntil;
     }
 
+    /// @notice True if `account` had unbroken, paid coverage at moment `t`.
+    /// @dev Used by Claims to check the accident happened while covered. Checks the current
+    ///      coverage stretch and the one before it. Claims must be filed within 30 days and every
+    ///      stretch lasts at least 30 days, so no valid claim can reach further back than that.
+    ///      Accidents during a lapse or before joining fall outside both stretches.
+    function wasCoveredAt(address account, uint256 t) external view returns (bool) {
+        Member storage m = members[account];
+        if (!m.active) return false;
+        bool inCurrent = m.coveredSince <= t && t < m.paidUntil;
+        bool inPrevious = m.prevCoveredSince <= t && t < m.prevPaidUntil;
+        return inCurrent || inPrevious;
+    }
+
     function getMember(address account) external view returns (Member memory) {
         return members[account];
     }
@@ -169,7 +188,18 @@ contract Pool is Ownable {
     ///      If coverage already lapsed, the new period starts now (no back-dating).
     function _collectPremium(Member storage m, uint256 months) internal {
         uint256 amount = monthlyPremium * months;
-        uint256 start = m.paidUntil > block.timestamp ? m.paidUntil : block.timestamp;
+        uint256 start;
+        if (m.paidUntil > block.timestamp) {
+            start = m.paidUntil; // still covered: stack on top of existing coverage
+        } else {
+            start = block.timestamp; // lapsed: coverage restarts now, the gap stays uncovered
+            if (m.paidUntil > m.coveredSince) {
+                // Remember the stretch that just ended (skipped on join, where it is empty).
+                m.prevCoveredSince = m.coveredSince;
+                m.prevPaidUntil = m.paidUntil;
+            }
+            m.coveredSince = SafeCast.toUint64(block.timestamp);
+        }
         m.paidUntil = SafeCast.toUint64(start + months * PERIOD);
         m.totalPaid += amount;
 
