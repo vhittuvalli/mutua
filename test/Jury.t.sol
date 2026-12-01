@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.30;
+
+import {Test} from "forge-std/Test.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {MockUSDC} from "../src/MockUSDC.sol";
+import {Pool} from "../src/Pool.sol";
+import {Claims} from "../src/Claims.sol";
+
+/// Tests for jurors: staking, random selection, voting and resolution.
+contract JuryTest is Test {
+    uint256 constant PREMIUM = 100e6;
+    uint256 constant CAR_VALUE = 18_000e6;
+    uint256 constant STAKE = 50e6;
+    string constant CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+
+    MockUSDC usdc;
+    Pool pool;
+    Claims claims;
+
+    address alice = makeAddr("alice"); // the claimant in most tests
+    address[] members; // alice + 7 others
+
+    function setUp() public {
+        vm.warp(1_767_225_600); // Jan 1 2026
+        usdc = new MockUSDC();
+        pool = new Pool(IERC20(address(usdc)), PREMIUM);
+        claims = new Claims(pool);
+
+        members.push(alice);
+        for (uint256 i = 1; i <= 7; i++) {
+            members.push(makeAddr(string.concat("member", vm.toString(i))));
+        }
+        for (uint256 i; i < members.length; i++) {
+            address m = members[i];
+            usdc.mint(m, 10_000e6);
+            vm.startPrank(m);
+            usdc.approve(address(pool), type(uint256).max);
+            usdc.approve(address(claims), type(uint256).max);
+            pool.join(keccak256(abi.encode("VIN", i)), "Honda", "Civic", 2018, CAR_VALUE);
+            pool.payPremium(5); // stay covered for the whole test
+            vm.stopPrank();
+        }
+    }
+
+    function _register(address who) internal {
+        vm.prank(who);
+        claims.registerJuror();
+    }
+
+    // ----------------------------- staking -------------------------------
+
+    function test_RegisterJurorTakesStake() public {
+        address m = members[1];
+        uint256 before = usdc.balanceOf(m);
+        vm.expectEmit(address(claims));
+        emit Claims.JurorRegistered(m);
+        _register(m);
+
+        assertTrue(claims.isJuror(m));
+        assertEq(claims.jurorCount(), 1);
+        assertEq(usdc.balanceOf(m), before - STAKE);
+        assertEq(usdc.balanceOf(address(claims)), STAKE);
+    }
+
+    function test_RevertWhen_RegisteringTwice() public {
+        _register(members[1]);
+        vm.prank(members[1]);
+        vm.expectRevert(Claims.AlreadyJuror.selector);
+        claims.registerJuror();
+    }
+
+    function test_RevertWhen_NonMemberRegisters() public {
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(Claims.NotCovered.selector);
+        claims.registerJuror();
+    }
+
+    function test_UnregisterReturnsStake() public {
+        address m = members[1];
+        uint256 before = usdc.balanceOf(m);
+        _register(m);
+        vm.expectEmit(address(claims));
+        emit Claims.JurorUnregistered(m);
+        vm.prank(m);
+        claims.unregisterJuror();
+
+        assertFalse(claims.isJuror(m));
+        assertEq(claims.jurorCount(), 0);
+        assertEq(usdc.balanceOf(m), before);
+    }
+
+    function test_UnregisterFromMiddleKeepsOthers() public {
+        _register(members[1]);
+        _register(members[2]);
+        _register(members[3]);
+
+        vm.prank(members[1]); // first in the list: last one gets swapped in
+        claims.unregisterJuror();
+
+        assertEq(claims.jurorCount(), 2);
+        assertFalse(claims.isJuror(members[1]));
+        assertTrue(claims.isJuror(members[2]));
+        assertTrue(claims.isJuror(members[3]));
+
+        // The swapped juror can still leave cleanly.
+        vm.prank(members[3]);
+        claims.unregisterJuror();
+        assertEq(claims.jurorCount(), 1);
+        assertTrue(claims.isJuror(members[2]));
+    }
+
+    function test_RevertWhen_NonJurorUnregisters() public {
+        vm.prank(members[1]);
+        vm.expectRevert(Claims.NotJuror.selector);
+        claims.unregisterJuror();
+    }
+
+    // ---------------------------- selection ------------------------------
+
+    function _registerAll() internal {
+        for (uint256 i; i < members.length; i++) {
+            _register(members[i]); // includes alice, to test she is never on her own jury
+        }
+    }
+
+    function _fileAliceClaim() internal returns (uint256 id) {
+        vm.prank(alice);
+        id = claims.fileClaim(vm.getBlockTimestamp(), 2_500e6, CID);
+    }
+
+    /// Mine one block and give it a known hash, so selection is reproducible.
+    function _nextBlock(bytes32 hash) internal {
+        vm.roll(vm.getBlockNumber() + 1);
+        vm.setBlockhash(vm.getBlockNumber(), hash);
+        vm.roll(vm.getBlockNumber() + 1);
+    }
+
+    function test_SelectJuryPicksFiveDistinctJurorsExcludingClaimant() public {
+        _registerAll();
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        claims.selectJury(id);
+
+        (address[] memory jury,, uint64 votingEnds,) = claims.getJury(id);
+        assertEq(jury.length, 5);
+        assertEq(votingEnds, vm.getBlockTimestamp() + 3 days);
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Voting));
+
+        for (uint256 i; i < jury.length; i++) {
+            assertTrue(jury[i] != alice, "claimant on own jury");
+            assertTrue(claims.isJuror(jury[i]));
+            assertEq(claims.activeAssignments(jury[i]), 1);
+            for (uint256 k = i + 1; k < jury.length; k++) {
+                assertTrue(jury[i] != jury[k], "juror picked twice");
+            }
+        }
+    }
+
+    function test_DifferentSeedsGiveDifferentJuries() public {
+        _registerAll();
+        uint256 snap = vm.snapshotState();
+
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed A"));
+        claims.selectJury(id);
+        (address[] memory juryA,,,) = claims.getJury(id);
+
+        vm.revertToState(snap);
+        id = _fileAliceClaim();
+        _nextBlock(keccak256("seed B"));
+        claims.selectJury(id);
+        (address[] memory juryB,,,) = claims.getJury(id);
+
+        assertTrue(keccak256(abi.encode(juryA)) != keccak256(abi.encode(juryB)));
+    }
+
+    function test_RevertWhen_SelectingInFilingBlock() public {
+        _registerAll();
+        uint256 id = _fileAliceClaim();
+        vm.expectRevert(Claims.SeedNotReady.selector);
+        claims.selectJury(id); // the random block hasn't been mined yet
+    }
+
+    function test_RevertWhen_SelectingTwice() public {
+        _registerAll();
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        claims.selectJury(id);
+        vm.expectRevert(Claims.NotPending.selector);
+        claims.selectJury(id);
+    }
+
+    function test_RevertWhen_NotEnoughJurors() public {
+        for (uint256 i = 1; i <= 4; i++) {
+            _register(members[i]); // only 4 eligible jurors
+        }
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        vm.expectRevert(Claims.NotEnoughJurors.selector);
+        claims.selectJury(id);
+    }
+
+    function test_ClaimantIsNotCountedAsEligible() public {
+        _register(alice);
+        for (uint256 i = 1; i <= 4; i++) {
+            _register(members[i]); // 5 jurors, but one is the claimant
+        }
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        vm.expectRevert(Claims.NotEnoughJurors.selector);
+        claims.selectJury(id);
+    }
+
+    function test_LapsedJurorsAreSkipped() public {
+        _registerAll();
+        // members 1-3 leave the pool but forget to unregister as jurors
+        for (uint256 i = 1; i <= 3; i++) {
+            vm.prank(members[i]);
+            pool.leave();
+        }
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        vm.expectRevert(Claims.NotEnoughJurors.selector); // only members 4-7 remain
+        claims.selectJury(id);
+    }
+
+    function test_ExpiredSeedIsReanchored() public {
+        _registerAll();
+        uint256 id = _fileAliceClaim();
+        vm.roll(vm.getBlockNumber() + 300); // >256 blocks later: hash unreadable
+
+        claims.selectJury(id);
+        (address[] memory jury, uint64 seedBlock,,) = claims.getJury(id);
+        assertEq(jury.length, 0);
+        assertEq(seedBlock, vm.getBlockNumber());
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Pending));
+
+        _nextBlock(keccak256("fresh seed"));
+        claims.selectJury(id);
+        (jury,,,) = claims.getJury(id);
+        assertEq(jury.length, 5);
+    }
+
+    function test_RevertWhen_UnregisteringWhileOnJury() public {
+        _registerAll();
+        uint256 id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        claims.selectJury(id);
+        (address[] memory jury,,,) = claims.getJury(id);
+
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.JurorBusy.selector);
+        claims.unregisterJuror();
+    }
+
+    // ------------------------------ voting -------------------------------
+
+    /// Registers everyone, files Alice's claim and seats a jury.
+    function _claimInVoting() internal returns (uint256 id, address[] memory jury) {
+        _registerAll();
+        id = _fileAliceClaim();
+        _nextBlock(keccak256("seed"));
+        claims.selectJury(id);
+        (jury,,,) = claims.getJury(id);
+    }
+
+    /// Jurors 0..n-1 each cast the given vote.
+    function _votes(uint256 id, address[] memory jury, bool[5] memory approve, bool[5] memory fault, uint256 n)
+        internal
+    {
+        for (uint256 i; i < n; i++) {
+            vm.prank(jury[i]);
+            claims.vote(id, approve[i], fault[i]);
+        }
+    }
+
+    function test_VoteIsRecorded() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        vm.expectEmit(address(claims));
+        emit Claims.VoteCast(id, jury[0], true, false);
+        vm.prank(jury[0]);
+        claims.vote(id, true, false);
+
+        Claims.Ballot memory b = claims.getBallot(id, 0, jury[0]);
+        assertTrue(b.voted);
+        assertTrue(b.approve);
+        assertFalse(b.claimantAtFault);
+        (uint8 yes, uint8 no, uint8 fault) = claims.getTally(id);
+        assertEq(yes, 1);
+        assertEq(no, 0);
+        assertEq(fault, 0);
+    }
+
+    function test_RevertWhen_NonJurorVotes() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        // Find a registered juror who wasn't picked (8 registered, 5 picked, alice excluded).
+        address outsider;
+        for (uint256 i = 1; i < members.length; i++) {
+            bool picked;
+            for (uint256 k; k < jury.length; k++) {
+                if (jury[k] == members[i]) picked = true;
+            }
+            if (!picked) outsider = members[i];
+        }
+        vm.prank(outsider);
+        vm.expectRevert(Claims.NotOnJury.selector);
+        claims.vote(id, true, false);
+    }
+
+    function test_RevertWhen_ClaimantVotesOnOwnClaim() public {
+        (uint256 id,) = _claimInVoting();
+        vm.prank(alice);
+        vm.expectRevert(Claims.NotOnJury.selector);
+        claims.vote(id, true, false);
+    }
+
+    function test_RevertWhen_VotingTwice() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        vm.startPrank(jury[0]);
+        claims.vote(id, true, false);
+        vm.expectRevert(Claims.AlreadyVoted.selector);
+        claims.vote(id, false, false);
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_VotingAfterDeadline() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.VotingClosed.selector);
+        claims.vote(id, true, false);
+    }
+
+    function test_RevertWhen_VotingBeforeJurySelected() public {
+        _registerAll();
+        uint256 id = _fileAliceClaim();
+        vm.prank(members[1]);
+        vm.expectRevert(Claims.NotVoting.selector);
+        claims.vote(id, true, false);
+    }
+
+    // ---------------------------- resolution -----------------------------
+
+    function test_MajorityApproves() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, false, false], [false, false, false, false, false], 5);
+
+        vm.expectEmit(address(claims));
+        emit Claims.ClaimResolved(id, true, false, 3, 2);
+        claims.resolve(id); // all 5 voted: no need to wait for the deadline
+
+        Claims.Claim memory c = claims.getClaim(id);
+        assertEq(uint8(c.status), uint8(Claims.Status.Approved));
+        assertFalse(c.claimantAtFault);
+        assertEq(claims.openClaimOf(alice), 0);
+    }
+
+    function test_MajorityDenies() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, false, false, false, true], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Denied));
+    }
+
+    function test_FaultIsDecidedSeparatelyFromApproval() public {
+        // Genuine claim, but the claimant caused the crash.
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, false], [true, true, true, false, false], 5);
+        claims.resolve(id);
+
+        Claims.Claim memory c = claims.getClaim(id);
+        assertEq(uint8(c.status), uint8(Claims.Status.Approved));
+        assertTrue(c.claimantAtFault);
+    }
+
+    function test_ResolveAfterDeadlineWithQuorum() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, false, false, false], [false, false, false, false, false], 3);
+
+        vm.expectRevert(Claims.VotingStillOpen.selector);
+        claims.resolve(id); // 2 jurors still have time
+
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        claims.resolve(id); // 2 yes vs 1 no
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Approved));
+    }
+
+    function test_TieIsDenied() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, false, false, false], [false, false, false, false, false], 4);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        claims.resolve(id); // 2-2
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Denied));
+    }
+
+    function test_ResolvingFreesJurorsAndClaimant() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
+        claims.resolve(id);
+
+        for (uint256 i; i < jury.length; i++) {
+            assertEq(claims.activeAssignments(jury[i]), 0);
+        }
+        vm.prank(jury[0]);
+        claims.unregisterJuror(); // no longer busy
+
+        // Alice can file her next claim.
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _fileAliceClaim();
+    }
+
+    function test_RevertWhen_ResolvingTwice() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        vm.expectRevert(Claims.NotVoting.selector);
+        claims.resolve(id);
+    }
+
+    // ------------------------- no-shows & withdraw ------------------------
+
+    function test_TooFewVotesRedrawsJury() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, false, false, false], [false, false, false, false, false], 2);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+
+        vm.expectEmit(address(claims));
+        emit Claims.JuryRedrawn(id, 1);
+        claims.resolve(id); // only 2 of 5 voted: below quorum
+
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Pending));
+        assertEq(claims.openClaimOf(alice), id); // still open
+        (uint8 yes, uint8 no,) = claims.getTally(id);
+        assertEq(yes + no, 0); // tallies reset
+        for (uint256 i; i < jury.length; i++) {
+            assertEq(claims.activeAssignments(jury[i]), 0);
+        }
+
+        // A new jury is drawn for round 1 and can decide the claim.
+        _nextBlock(keccak256("round 1 seed"));
+        claims.selectJury(id);
+        (address[] memory jury2,,, uint32 round) = claims.getJury(id);
+        assertEq(round, 1);
+        _votes(id, jury2, [true, true, true, true, true], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Approved));
+
+        // Round-0 ballots are kept for stage 5 rewards/penalties.
+        assertTrue(claims.getBallot(id, 0, jury[0]).voted);
+        assertFalse(claims.getBallot(id, 0, jury[4]).voted);
+    }
+
+    function test_WithdrawDuringVotingReleasesJury() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [false, false, false, false, false], [false, false, false, false, false], 2);
+
+        vm.prank(alice);
+        claims.withdrawClaim(id); // votes are going against her
+
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Withdrawn));
+        for (uint256 i; i < jury.length; i++) {
+            assertEq(claims.activeAssignments(jury[i]), 0);
+        }
+        vm.prank(jury[2]);
+        vm.expectRevert(Claims.NotVoting.selector);
+        claims.vote(id, true, false);
+    }
+
+    function test_RevertWhen_WithdrawingDecidedClaim() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [false, false, false, false, false], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        vm.prank(alice);
+        vm.expectRevert(Claims.NotPending.selector);
+        claims.withdrawClaim(id);
+    }
+}

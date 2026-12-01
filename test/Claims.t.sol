@@ -173,17 +173,38 @@ contract ClaimsTest is Test {
 
     // ----------------------------- withdraw ------------------------------
 
-    function test_WithdrawFreesSlotForCorrectedClaim() public {
-        uint256 first = _file(t0, 250e6); // typo: meant 2,500
+    function test_WithdrawMarksClaimWithdrawn() public {
+        uint256 id = _file(t0, 2_500e6);
         vm.expectEmit(address(claims));
-        emit Claims.ClaimWithdrawn(first, alice);
+        emit Claims.ClaimWithdrawn(id, alice);
+        vm.prank(alice);
+        claims.withdrawClaim(id);
+
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Withdrawn));
+        assertEq(claims.openClaimOf(alice), 0);
+        assertEq(claims.lastWithdrawalAt(alice), vm.getBlockTimestamp());
+    }
+
+    /// Jury shopping: withdraw, then refile the same accident to get a new random jury.
+    function test_RevertWhen_RefilingAWithdrawnAccident() public {
+        vm.warp(t0 + 2 days);
+        uint256 id = _file(t0 + 1 days, 2_500e6);
+        vm.prank(alice);
+        claims.withdrawClaim(id);
+
+        vm.warp(t0 + 3 days);
+        vm.expectRevert(Claims.AccidentAlreadyWithdrawn.selector);
+        _file(t0 + 1 days, 2_500e6);
+    }
+
+    function test_CanClaimNewAccidentAfterWithdrawing() public {
+        vm.warp(t0 + 2 days);
+        uint256 first = _file(t0 + 1 days, 2_500e6);
         vm.prank(alice);
         claims.withdrawClaim(first);
 
-        assertEq(uint8(claims.getClaim(first).status), uint8(Claims.Status.Withdrawn));
-        assertEq(claims.openClaimOf(alice), 0);
-
-        uint256 second = _file(t0, 2_500e6);
+        vm.warp(t0 + 10 days);
+        uint256 second = _file(t0 + 9 days, 1_000e6); // a different, later accident
         assertEq(second, 2);
         assertEq(claims.openClaimOf(alice), 2);
     }
