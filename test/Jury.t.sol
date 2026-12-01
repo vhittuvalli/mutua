@@ -418,4 +418,62 @@ contract JuryTest is Test {
         vm.expectRevert(Claims.NotVoting.selector);
         claims.resolve(id);
     }
+
+    // ------------------------- no-shows & withdraw ------------------------
+
+    function test_TooFewVotesRedrawsJury() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, false, false, false], [false, false, false, false, false], 2);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+
+        vm.expectEmit(address(claims));
+        emit Claims.JuryRedrawn(id, 1);
+        claims.resolve(id); // only 2 of 5 voted: below quorum
+
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Pending));
+        assertEq(claims.openClaimOf(alice), id); // still open
+        (uint8 yes, uint8 no,) = claims.getTally(id);
+        assertEq(yes + no, 0); // tallies reset
+        for (uint256 i; i < jury.length; i++) {
+            assertEq(claims.activeAssignments(jury[i]), 0);
+        }
+
+        // A new jury is drawn for round 1 and can decide the claim.
+        _nextBlock(keccak256("round 1 seed"));
+        claims.selectJury(id);
+        (address[] memory jury2,,, uint32 round) = claims.getJury(id);
+        assertEq(round, 1);
+        _votes(id, jury2, [true, true, true, true, true], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Approved));
+
+        // Round-0 ballots are kept for stage 5 rewards/penalties.
+        assertTrue(claims.getBallot(id, 0, jury[0]).voted);
+        assertFalse(claims.getBallot(id, 0, jury[4]).voted);
+    }
+
+    function test_WithdrawDuringVotingReleasesJury() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [false, false, false, false, false], [false, false, false, false, false], 2);
+
+        vm.prank(alice);
+        claims.withdrawClaim(id); // votes are going against her
+
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Withdrawn));
+        for (uint256 i; i < jury.length; i++) {
+            assertEq(claims.activeAssignments(jury[i]), 0);
+        }
+        vm.prank(jury[2]);
+        vm.expectRevert(Claims.NotVoting.selector);
+        claims.vote(id, true, false);
+    }
+
+    function test_RevertWhen_WithdrawingDecidedClaim() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [false, false, false, false, false], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        vm.prank(alice);
+        vm.expectRevert(Claims.NotPending.selector);
+        claims.withdrawClaim(id);
+    }
 }

@@ -75,6 +75,8 @@ contract Claims {
     mapping(uint256 => mapping(uint32 => mapping(address => Ballot))) private ballots;
     /// @notice The claimant's currently open claim (0 if none). One open claim at a time.
     mapping(address => uint256) public openClaimOf;
+    /// @notice When each member last withdrew a claim. New claims must be for later accidents.
+    mapping(address => uint64) public lastWithdrawalAt;
 
     /// @notice Everyone currently staked as a juror (unordered).
     address[] private jurors;
@@ -91,6 +93,7 @@ contract Claims {
     event JurorRegistered(address indexed juror);
     event JurySelected(uint256 indexed claimId, uint32 round, address[] jury, uint64 votingEnds);
     event JurySeedExpired(uint256 indexed claimId, uint64 newSeedBlock);
+    event JuryRedrawn(uint256 indexed claimId, uint32 newRound);
     event VoteCast(uint256 indexed claimId, address indexed juror, bool approve, bool claimantAtFault);
     event ClaimResolved(
         uint256 indexed claimId, bool approved, bool claimantAtFault, uint8 approveVotes, uint8 denyVotes
@@ -106,6 +109,7 @@ contract Claims {
     error MissingEvidence();
     error ClaimAlreadyOpen();
     error NotClaimant();
+    error AccidentAlreadyWithdrawn();
     error NotPending();
     error NotCovered();
     error AlreadyJuror();
@@ -118,7 +122,6 @@ contract Claims {
     error VotingStillOpen();
     error NotOnJury();
     error AlreadyVoted();
-    error QuorumNotReached();
 
     constructor(Pool _pool) {
         if (address(_pool) == address(0)) revert ZeroAddress();
@@ -186,6 +189,9 @@ contract Claims {
         if (amount == 0 || amount > m.car.value) revert InvalidAmount();
         if (bytes(evidenceCid).length == 0) revert MissingEvidence();
         if (openClaimOf[msg.sender] != 0) revert ClaimAlreadyOpen();
+        if (lastWithdrawalAt[msg.sender] != 0 && accidentTime <= lastWithdrawalAt[msg.sender]) {
+            revert AccidentAlreadyWithdrawn();
+        }
 
         claimId = ++claimCount;
         claims[claimId] = Claim({
@@ -295,7 +301,8 @@ contract Claims {
 
     /// @notice Close voting and record the verdict. Anyone can call it once every juror has
     ///         voted, or once the voting period is over.
-    /// @dev Majority of votes cast decides. A tie (possible only if a juror didn't vote) is a
+    /// @dev If fewer than QUORUM jurors voted, the claim goes back to Pending for a new jury.
+    ///      Majority of votes cast decides. A tie (possible only if a juror didn't vote) is a
     ///      denial: the claimant has to convince a majority.
     function resolve(uint256 claimId) external {
         Claim storage c = claims[claimId];
@@ -303,9 +310,22 @@ contract Claims {
         Jury storage j = juries[claimId];
         uint256 votesCast = uint256(j.approveVotes) + j.denyVotes;
         if (votesCast < JURY_SIZE && block.timestamp < j.votingEnds) revert VotingStillOpen();
-        if (votesCast < QUORUM) revert QuorumNotReached();
 
         _releaseJury(claimId, j.round);
+
+        if (votesCast < QUORUM) {
+            // Too few jurors showed up to trust the result. Draw a fresh jury rather than
+            // punishing the claimant for absent jurors. (Stage 5 slashes the no-shows.)
+            j.round++;
+            j.approveVotes = 0;
+            j.denyVotes = 0;
+            j.faultVotes = 0;
+            j.votingEnds = 0;
+            j.seedBlock = SafeCast.toUint64(block.number);
+            c.status = Status.Pending;
+            emit JuryRedrawn(claimId, j.round);
+            return;
+        }
 
         bool approved = j.approveVotes > j.denyVotes;
         c.status = approved ? Status.Approved : Status.Denied;
@@ -331,15 +351,22 @@ contract Claims {
         return false;
     }
 
-    /// @notice Cancel your own pending claim (e.g. you entered the wrong amount).
-    ///         Frees you to file a corrected claim, still within the 30-day window.
+    /// @notice Abandon your own claim before it is decided. Releases the jury if one was seated.
+    /// @dev Withdrawing is final for that accident: afterwards you can only claim for accidents
+    ///      that happen later. Otherwise a claimant could watch the (public) jury draw or early
+    ///      votes, withdraw, refile the same accident and re-roll the jury until it's friendly.
     function withdrawClaim(uint256 claimId) external {
         Claim storage c = claims[claimId];
         if (c.claimant != msg.sender) revert NotClaimant();
-        if (c.status != Status.Pending) revert NotPending();
+        if (c.status == Status.Voting) {
+            _releaseJury(claimId, juries[claimId].round);
+        } else if (c.status != Status.Pending) {
+            revert NotPending();
+        }
 
         c.status = Status.Withdrawn;
         delete openClaimOf[msg.sender];
+        lastWithdrawalAt[msg.sender] = SafeCast.toUint64(block.timestamp);
 
         emit ClaimWithdrawn(claimId, msg.sender);
     }
