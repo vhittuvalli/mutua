@@ -371,6 +371,18 @@ contract JuryTest is Test {
         assertEq(usdc.balanceOf(alice), aliceBefore + expected);
     }
 
+    function test_VerdictLowersClaimantSafetyScore() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, true], [true, true, true, false, false], 5);
+        claims.resolve(id);
+
+        // Approved, at fault: 30% + 40% x (paid / car value).
+        uint256 paid = claims.getClaim(id).paidAmount;
+        uint256 expectedPenalty = 3_000 + 4_000 * (paid * 10_000 / CAR_VALUE) / 10_000;
+        assertEq(pool.safetyScore(0, alice), 10_000 - expectedPenalty);
+        assertEq(pool.safetyScore(0, jury[0]), 10_000); // jurors unaffected
+    }
+
     function test_DeniedClaimIsNotPaid() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
         uint256 aliceBefore = usdc.balanceOf(alice);

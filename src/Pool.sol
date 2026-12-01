@@ -24,6 +24,20 @@ contract Pool is Ownable {
     ///         so a single huge claim can't drain everyone's money.
     uint256 public constant MAX_CLAIM_SHARE_BPS = 2_500;
 
+    /// @notice One policy year. Refunds are worked out per year.
+    uint256 public constant EPOCH_LENGTH = 12 * PERIOD; // 360 days
+    /// @notice A perfect safety score (basis points: 10_000 = 100%).
+    uint256 public constant MAX_SCORE = 10_000;
+
+    // Safety score penalties (basis points). Claim penalties have a fixed part plus a part that
+    // grows with the payout as a share of the car's value: a $300 scrape costs less than a
+    // write-off.
+    uint256 public constant PENALTY_NOT_AT_FAULT = 1_000; // 10%
+    uint256 public constant SIZE_PENALTY_NOT_AT_FAULT = 2_000; // up to +20%
+    uint256 public constant PENALTY_AT_FAULT = 3_000; // 30%
+    uint256 public constant SIZE_PENALTY_AT_FAULT = 4_000; // up to +40%
+    uint256 public constant PENALTY_DENIED = 5_000; // 50%: the jury judged it not genuine
+
     struct Car {
         bytes32 vinHash; // keccak256 of the VIN, so the raw VIN is never public
         string make;
@@ -48,6 +62,21 @@ contract Pool is Ownable {
     uint256 public memberCount;
     /// @notice The Claims contract: the only address allowed to move money out of the pool.
     address public claimsContract;
+    /// @notice Trusted source of (simulated) driving data, e.g. a phone app's backend.
+    address public drivingOracle;
+    /// @notice When epoch 0 started.
+    uint64 public immutable startTime;
+
+    /// @notice epoch => member => premiums paid during that epoch.
+    mapping(uint256 => mapping(address => uint256)) public premiumsIn;
+    /// @notice epoch => member => safety points lost (score = MAX_SCORE - penalty).
+    mapping(uint256 => mapping(address => uint256)) public penaltyOf;
+    mapping(uint256 => uint256) public epochPremiums;
+    mapping(uint256 => uint256) public epochPayouts;
+    /// @notice epoch => sum over members of (premiums paid x safety score). Each member's share
+    ///         of that year's refund is their own weight divided by this. Kept up to date on
+    ///         every payment and penalty, so refunds never need to loop over all members.
+    mapping(uint256 => uint256) public totalWeight;
 
     mapping(address => Member) private members;
     /// @notice Which member currently insures a given car (prevents double-insuring one car).
@@ -61,6 +90,8 @@ contract Pool is Ownable {
     event MonthlyPremiumUpdated(uint256 oldPremium, uint256 newPremium);
     event ClaimsContractSet(address claimsContract);
     event PaidOut(address indexed to, uint256 requested, uint256 paid);
+    event DrivingOracleSet(address oracle);
+    event SafetyPenalty(uint256 indexed epoch, address indexed member, uint256 points, uint256 newScore);
 
     error ZeroAddress();
     error ZeroPremium();
@@ -72,12 +103,15 @@ contract Pool is Ownable {
     error PrepaidTooFar();
     error ClaimsAlreadySet();
     error OnlyClaims();
+    error OnlyOracle();
+    error InvalidPenalty();
 
     constructor(IERC20 _stablecoin, uint256 _monthlyPremium) Ownable(msg.sender) {
         if (address(_stablecoin) == address(0)) revert ZeroAddress();
         if (_monthlyPremium == 0) revert ZeroPremium();
         stablecoin = _stablecoin;
         monthlyPremium = _monthlyPremium;
+        startTime = SafeCast.toUint64(block.timestamp);
         emit MonthlyPremiumUpdated(0, _monthlyPremium);
     }
 
@@ -157,6 +191,12 @@ contract Pool is Ownable {
         emit ClaimsContractSet(_claims);
     }
 
+    /// @notice Set the driving-data oracle. Setting address(0) switches driving reports off.
+    function setDrivingOracle(address oracle) external onlyOwner {
+        drivingOracle = oracle;
+        emit DrivingOracleSet(oracle);
+    }
+
     /// @notice Change the flat monthly premium. Applies to future payments only.
     /// @dev Temporary: stage 7 replaces the flat premium with risk-based pricing.
     function setMonthlyPremium(uint256 newPremium) external onlyOwner {
@@ -180,6 +220,7 @@ contract Pool is Ownable {
     function payClaim(address to, uint256 requested) external onlyClaims returns (uint256 paid) {
         uint256 cap = stablecoin.balanceOf(address(this)) * MAX_CLAIM_SHARE_BPS / 10_000;
         paid = requested < cap ? requested : cap;
+        epochPayouts[currentEpoch()] += paid;
         emit PaidOut(to, requested, paid);
         stablecoin.safeTransfer(to, paid);
     }
@@ -189,8 +230,38 @@ contract Pool is Ownable {
     function payReward(address to, uint256 amount) external onlyClaims {
         uint256 balance = stablecoin.balanceOf(address(this));
         uint256 paid = amount < balance ? amount : balance;
+        epochPayouts[currentEpoch()] += paid;
         emit PaidOut(to, amount, paid);
         if (paid > 0) stablecoin.safeTransfer(to, paid);
+    }
+
+    /// @notice Lower a member's safety score after a claim is decided.
+    /// @param paid What the pool actually paid (0 if denied).
+    function recordClaimOutcome(address member, bool approved, bool atFault, uint256 paid) external onlyClaims {
+        uint256 points;
+        if (!approved) {
+            points = PENALTY_DENIED;
+        } else {
+            uint256 carValue = members[member].car.value;
+            uint256 sizeShare = paid >= carValue ? MAX_SCORE : paid * MAX_SCORE / carValue;
+            points = atFault
+                ? PENALTY_AT_FAULT + SIZE_PENALTY_AT_FAULT * sizeShare / MAX_SCORE
+                : PENALTY_NOT_AT_FAULT + SIZE_PENALTY_NOT_AT_FAULT * sizeShare / MAX_SCORE;
+        }
+        _addPenalty(member, points);
+    }
+
+    // ------------------------------------------------------------------
+    // Driving data
+    // ------------------------------------------------------------------
+
+    /// @notice Report risky driving (speeding, hard braking...) for a member this year.
+    /// @dev The contract has to trust the oracle: a blockchain can't see how someone drives.
+    ///      In this project the oracle posts simulated data (stage 7).
+    function reportDriving(address member, uint256 points) external {
+        if (msg.sender != drivingOracle) revert OnlyOracle();
+        if (points == 0 || points > MAX_SCORE) revert InvalidPenalty();
+        _addPenalty(member, points);
     }
 
     // ------------------------------------------------------------------
@@ -218,6 +289,21 @@ contract Pool is Ownable {
 
     function getMember(address account) external view returns (Member memory) {
         return members[account];
+    }
+
+    function currentEpoch() public view returns (uint256) {
+        return (block.timestamp - startTime) / EPOCH_LENGTH;
+    }
+
+    /// @notice A member's safety score for an epoch, from 0 to MAX_SCORE (100%).
+    function safetyScore(uint256 epoch, address member) public view returns (uint256) {
+        return MAX_SCORE - penaltyOf[epoch][member];
+    }
+
+    /// @notice How much of that epoch's refund pot this member is entitled to, relative to
+    ///         `totalWeight`: premiums paid that year x safety score.
+    function refundWeight(uint256 epoch, address member) public view returns (uint256) {
+        return premiumsIn[epoch][member] * safetyScore(epoch, member);
     }
 
     /// @notice Total stablecoin held by the pool.
@@ -248,8 +334,24 @@ contract Pool is Ownable {
         m.paidUntil = SafeCast.toUint64(start + months * PERIOD);
         m.totalPaid += amount;
 
+        uint256 epoch = currentEpoch();
+        premiumsIn[epoch][msg.sender] += amount;
+        epochPremiums[epoch] += amount;
+        totalWeight[epoch] += amount * safetyScore(epoch, msg.sender);
+
         emit PremiumPaid(msg.sender, months, amount, m.paidUntil);
         // Interaction last (checks-effects-interactions).
         stablecoin.safeTransferFrom(msg.sender, address(this), amount);
+    }
+
+    /// @dev Takes `points` off the member's score for the current epoch (floored at 0) and
+    ///      updates `totalWeight` to match.
+    function _addPenalty(address member, uint256 points) internal {
+        uint256 epoch = currentEpoch();
+        uint256 oldPenalty = penaltyOf[epoch][member];
+        uint256 newPenalty = oldPenalty + points > MAX_SCORE ? MAX_SCORE : oldPenalty + points;
+        penaltyOf[epoch][member] = newPenalty;
+        totalWeight[epoch] -= premiumsIn[epoch][member] * (newPenalty - oldPenalty);
+        emit SafetyPenalty(epoch, member, newPenalty - oldPenalty, MAX_SCORE - newPenalty);
     }
 }

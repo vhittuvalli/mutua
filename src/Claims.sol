@@ -374,6 +374,7 @@ contract Claims {
         if (approved) {
             c.paidAmount = pool.payClaim(c.claimant, c.amount);
         }
+        pool.recordClaimOutcome(c.claimant, approved, c.claimantAtFault, c.paidAmount);
         _payJurors(settlement);
     }
 
