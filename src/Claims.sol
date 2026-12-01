@@ -18,10 +18,15 @@ contract Claims {
     /// @notice Deposit a member locks up to be eligible for jury duty. It is returned when
     ///         they stop being a juror; stage 5 can slash it for dishonest or missing votes.
     uint256 public constant JUROR_STAKE = 50e6; // $50
+    /// @notice Jurors per claim. Odd, so a full jury can't tie.
+    uint256 public constant JURY_SIZE = 5;
+    /// @notice How long a jury has to vote once selected.
+    uint256 public constant VOTING_PERIOD = 3 days;
 
     enum Status {
         None, // claim id does not exist
-        Pending, // filed, waiting for a decision
+        Pending, // filed, waiting for a jury to be selected
+        Voting, // jury selected, votes being cast
         Withdrawn // cancelled by the claimant before a decision
     }
 
@@ -35,12 +40,21 @@ contract Claims {
         Status status;
     }
 
+    /// @notice Jury state for one claim.
+    struct Jury {
+        uint64 seedBlock; // block whose hash picks the jurors (a block after filing)
+        uint64 votingEnds;
+        uint32 round; // increments if a jury has to be re-drawn
+        address[] members;
+    }
+
     Pool public immutable pool;
     IERC20 public immutable stablecoin;
 
     /// @notice Claim ids start at 1, so 0 can mean "no claim".
     uint256 public claimCount;
     mapping(uint256 => Claim) private claims;
+    mapping(uint256 => Jury) private juries;
     /// @notice The claimant's currently open claim (0 if none). One open claim at a time.
     mapping(address => uint256) public openClaimOf;
 
@@ -57,6 +71,8 @@ contract Claims {
 
     event ClaimWithdrawn(uint256 indexed claimId, address indexed claimant);
     event JurorRegistered(address indexed juror);
+    event JurySelected(uint256 indexed claimId, uint32 round, address[] jury, uint64 votingEnds);
+    event JurySeedExpired(uint256 indexed claimId, uint64 newSeedBlock);
     event JurorUnregistered(address indexed juror);
 
     error ZeroAddress();
@@ -73,6 +89,8 @@ contract Claims {
     error AlreadyJuror();
     error NotJuror();
     error JurorBusy();
+    error SeedNotReady();
+    error NotEnoughJurors();
 
     constructor(Pool _pool) {
         if (address(_pool) == address(0)) revert ZeroAddress();
@@ -152,8 +170,70 @@ contract Claims {
             status: Status.Pending
         });
         openClaimOf[msg.sender] = claimId;
+        // Jurors are picked from the hash of a *later* block, which nobody knows yet.
+        juries[claimId].seedBlock = SafeCast.toUint64(block.number);
 
         emit ClaimFiled(claimId, msg.sender, SafeCast.toUint64(accidentTime), amount, evidenceCid);
+    }
+
+    /// @notice Randomly pick JURY_SIZE jurors for a pending claim. Anyone can call this
+    ///         (the claimant, a juror, or the frontend) once the block after filing exists.
+    /// @dev Randomness comes from `blockhash(seedBlock + 1)`. It is fixed the moment that block
+    ///      is mined, so neither the claimant nor the caller can re-roll the jury by choosing
+    ///      when to call. A block producer could in theory bias it; Chainlink VRF would fix that
+    ///      for a real deployment. Solidity can only read the last 256 block hashes, so if
+    ///      nobody calls in time the seed is moved forward and selection must be called again.
+    function selectJury(uint256 claimId) external {
+        Claim storage c = claims[claimId];
+        if (c.status != Status.Pending) revert NotPending();
+        Jury storage j = juries[claimId];
+
+        uint256 randomBlock = uint256(j.seedBlock) + 1;
+        if (block.number <= randomBlock) revert SeedNotReady();
+        bytes32 hash = blockhash(randomBlock);
+        if (hash == bytes32(0)) {
+            // Older than 256 blocks: hash no longer readable. Re-anchor to the current block.
+            j.seedBlock = SafeCast.toUint64(block.number);
+            emit JurySeedExpired(claimId, j.seedBlock);
+            return;
+        }
+
+        uint256 seed = uint256(keccak256(abi.encode(hash, claimId, j.round)));
+        address[] memory picked = _drawJurors(seed, c.claimant);
+
+        for (uint256 i; i < picked.length; i++) {
+            j.members.push(picked[i]);
+            activeAssignments[picked[i]]++;
+        }
+        j.votingEnds = SafeCast.toUint64(block.timestamp + VOTING_PERIOD);
+        c.status = Status.Voting;
+
+        emit JurySelected(claimId, j.round, picked, j.votingEnds);
+    }
+
+    /// @dev Partial Fisher-Yates shuffle over a copy of the juror list: each draw picks a
+    ///      random remaining candidate and removes it, so nobody is picked twice. The claimant
+    ///      and anyone whose coverage has lapsed are skipped.
+    ///      Cost grows with the number of jurors; fine for a testnet pool, a large pool would
+    ///      want sortition (e.g. a sum tree) instead.
+    function _drawJurors(uint256 seed, address claimant) internal view returns (address[] memory picked) {
+        address[] memory candidates = jurors;
+        uint256 remaining = candidates.length;
+        picked = new address[](JURY_SIZE);
+        uint256 count;
+
+        while (count < JURY_SIZE && remaining > 0) {
+            uint256 i = seed % remaining;
+            seed = uint256(keccak256(abi.encode(seed)));
+
+            address candidate = candidates[i];
+            candidates[i] = candidates[remaining - 1];
+            remaining--;
+
+            if (candidate == claimant || !pool.isCovered(candidate)) continue;
+            picked[count++] = candidate;
+        }
+        if (count < JURY_SIZE) revert NotEnoughJurors();
     }
 
     /// @notice Cancel your own pending claim (e.g. you entered the wrong amount).
@@ -167,6 +247,15 @@ contract Claims {
         delete openClaimOf[msg.sender];
 
         emit ClaimWithdrawn(claimId, msg.sender);
+    }
+
+    function getJury(uint256 claimId)
+        external
+        view
+        returns (address[] memory members, uint64 seedBlock, uint64 votingEnds, uint32 round)
+    {
+        Jury storage j = juries[claimId];
+        return (j.members, j.seedBlock, j.votingEnds, j.round);
     }
 
     function getClaim(uint256 claimId) external view returns (Claim memory) {
