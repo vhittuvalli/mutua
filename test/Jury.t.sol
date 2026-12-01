@@ -461,6 +461,13 @@ contract JuryTest is Test {
             assertEq(claims.activeAssignments(jury[i]), 0);
         }
 
+        // The 3 no-shows were slashed $10 each, which made them ineligible. They top up.
+        for (uint256 i = 2; i < 5; i++) {
+            assertEq(claims.stakeOf(jury[i]), STAKE - 10e6);
+            vm.prank(jury[i]);
+            claims.topUpStake();
+        }
+
         // A new jury is drawn for round 1 and can decide the claim.
         _nextBlock(keccak256("round 1 seed"));
         claims.selectJury(id);
@@ -498,5 +505,111 @@ contract JuryTest is Test {
         vm.prank(alice);
         vm.expectRevert(Claims.NotPending.selector);
         claims.withdrawClaim(id);
+    }
+
+    // ------------------------ rewards & penalties ------------------------
+
+    function _balances(address[] memory who) internal view returns (uint256[] memory b) {
+        b = new uint256[](who.length);
+        for (uint256 i; i < who.length; i++) {
+            b[i] = usdc.balanceOf(who[i]);
+        }
+    }
+
+    function test_UnanimousJuryEachGetsReward() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
+        uint256[] memory before = _balances(jury);
+        claims.resolve(id);
+
+        for (uint256 i; i < 5; i++) {
+            assertEq(usdc.balanceOf(jury[i]), before[i] + 5e6); // $5 reward, nobody slashed
+            assertEq(claims.stakeOf(jury[i]), STAKE);
+        }
+    }
+
+    function test_MinorityIsSlashedAndMajoritySplitsIt() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, false, false], [false, false, false, false, false], 5);
+        uint256[] memory before = _balances(jury);
+        uint256 poolBefore = pool.poolBalance();
+        claims.resolve(id);
+
+        // 2 minority jurors lose $10 each = $20, split 3 ways = $6.666666 each (+ $5 reward).
+        uint256 share = uint256(20e6) / 3;
+        for (uint256 i; i < 3; i++) {
+            assertEq(usdc.balanceOf(jury[i]), before[i] + 5e6 + share);
+        }
+        for (uint256 i = 3; i < 5; i++) {
+            assertEq(usdc.balanceOf(jury[i]), before[i]); // stake reduced, wallet unchanged
+            assertEq(claims.stakeOf(jury[i]), STAKE - 10e6);
+        }
+        // Pool paid the claim and 3 rewards, and received the rounding dust.
+        uint256 paid = claims.getClaim(id).paidAmount;
+        uint256 dust = 20e6 - share * 3;
+        assertEq(pool.poolBalance(), poolBefore - paid - 3 * 5e6 + dust);
+    }
+
+    function test_NoShowIsSlashed() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, false], [false, false, false, false, false], 4);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        uint256[] memory before = _balances(jury);
+        claims.resolve(id);
+
+        assertEq(claims.stakeOf(jury[4]), STAKE - 10e6);
+        for (uint256 i; i < 4; i++) {
+            assertEq(usdc.balanceOf(jury[i]), before[i] + 5e6 + 2.5e6); // $10 split 4 ways
+        }
+    }
+
+    function test_FailedQuorumSlashesNoShowsIntoPoolAndRewardsNobody() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, false, false, false, false], [false, false, false, false, false], 2);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        uint256[] memory before = _balances(jury);
+        uint256 poolBefore = pool.poolBalance();
+        claims.resolve(id);
+
+        assertEq(claims.stakeOf(jury[0]), STAKE);
+        assertEq(claims.stakeOf(jury[1]), STAKE);
+        for (uint256 i; i < 5; i++) {
+            assertEq(usdc.balanceOf(jury[i]), before[i]); // no rewards
+        }
+        assertEq(pool.poolBalance(), poolBefore + 30e6); // 3 no-shows x $10
+    }
+
+    function test_SlashedJurorIsSkippedUntilToppedUp() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, false], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        address loser = jury[4];
+        assertEq(claims.stakeOf(loser), STAKE - 10e6);
+
+        vm.prank(loser);
+        claims.topUpStake();
+        assertEq(claims.stakeOf(loser), STAKE);
+
+        vm.prank(loser);
+        vm.expectRevert(Claims.StakeAlreadyFull.selector);
+        claims.topUpStake();
+    }
+
+    function test_UnregisterReturnsReducedStake() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, true, true, false], [false, false, false, false, false], 5);
+        claims.resolve(id);
+
+        address loser = jury[4];
+        uint256 before = usdc.balanceOf(loser);
+        vm.prank(loser);
+        claims.unregisterJuror();
+        assertEq(usdc.balanceOf(loser), before + 40e6);
+    }
+
+    function test_RevertWhen_NonJurorTopsUp() public {
+        vm.prank(members[1]);
+        vm.expectRevert(Claims.NotJuror.selector);
+        claims.topUpStake();
     }
 }

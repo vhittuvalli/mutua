@@ -16,8 +16,12 @@ contract Claims {
     /// @notice Claims must be filed within this long after the accident.
     uint256 public constant MAX_REPORT_DELAY = 30 days;
     /// @notice Deposit a member locks up to be eligible for jury duty. It is returned when
-    ///         they stop being a juror; stage 5 can slash it for dishonest or missing votes.
+    ///         they stop being a juror, minus any penalties.
     uint256 public constant JUROR_STAKE = 50e6; // $50
+    /// @notice Taken from a juror's stake for voting against the majority or not voting.
+    uint256 public constant SLASH_AMOUNT = 10e6; // $10 (20% of the stake)
+    /// @notice Paid by the pool to each juror who voted with the majority.
+    uint256 public constant JUROR_REWARD = 5e6; // $5
     /// @notice Jurors per claim. Odd, so a full jury can't tie.
     uint256 public constant JURY_SIZE = 5;
     /// @notice How long a jury has to vote once selected.
@@ -56,6 +60,13 @@ contract Claims {
         uint8 faultVotes; // votes saying the claimant caused the accident
     }
 
+    /// @dev Result of settling a jury round, paid out by `_payJurors`.
+    struct Settlement {
+        address[] winners;
+        uint256 share; // slashed money each winner receives
+        uint256 leftover; // rounding dust (or everything, if no winners): returned to the pool
+    }
+
     /// @notice One juror's vote on one claim.
     struct Ballot {
         bool voted;
@@ -85,6 +96,8 @@ contract Claims {
     mapping(address => uint256) private jurorIndex;
     /// @notice Number of open juries a juror currently sits on. Must be 0 to unstake.
     mapping(address => uint256) public activeAssignments;
+    /// @notice Each juror's remaining stake. Must be a full JUROR_STAKE to be picked.
+    mapping(address => uint256) public stakeOf;
 
     event ClaimFiled(
         uint256 indexed claimId, address indexed claimant, uint64 accidentTime, uint256 amount, string evidenceCid
@@ -94,6 +107,9 @@ contract Claims {
     event JurorRegistered(address indexed juror);
     event JurySelected(uint256 indexed claimId, uint32 round, address[] jury, uint64 votingEnds);
     event JurySeedExpired(uint256 indexed claimId, uint64 newSeedBlock);
+    event StakeToppedUp(address indexed juror, uint256 amount);
+    event JurorSlashed(uint256 indexed claimId, address indexed juror, uint256 amount);
+    event JurorsSettled(uint256 indexed claimId, uint32 round, uint256 winners, uint256 slashed);
     event JuryRedrawn(uint256 indexed claimId, uint32 newRound);
     event VoteCast(uint256 indexed claimId, address indexed juror, bool approve, bool claimantAtFault);
     event ClaimResolved(
@@ -116,6 +132,7 @@ contract Claims {
     error AlreadyJuror();
     error NotJuror();
     error JurorBusy();
+    error StakeAlreadyFull();
     error SeedNotReady();
     error NotEnoughJurors();
     error NotVoting();
@@ -143,12 +160,14 @@ contract Claims {
 
         jurors.push(msg.sender);
         jurorIndex[msg.sender] = jurors.length;
+        stakeOf[msg.sender] = JUROR_STAKE;
 
         emit JurorRegistered(msg.sender);
         stablecoin.safeTransferFrom(msg.sender, address(this), JUROR_STAKE);
     }
 
-    /// @notice Stop being a juror and get the stake back. Not allowed while sitting on a jury.
+    /// @notice Stop being a juror and get the remaining stake back. Not allowed while
+    ///         sitting on a jury.
     function unregisterJuror() external {
         uint256 idx = jurorIndex[msg.sender];
         if (idx == 0) revert NotJuror();
@@ -160,9 +179,21 @@ contract Claims {
         jurorIndex[last] = idx;
         jurors.pop();
         delete jurorIndex[msg.sender];
+        uint256 refund = stakeOf[msg.sender];
+        delete stakeOf[msg.sender];
 
         emit JurorUnregistered(msg.sender);
-        stablecoin.safeTransfer(msg.sender, JUROR_STAKE);
+        stablecoin.safeTransfer(msg.sender, refund);
+    }
+
+    /// @notice Refill a stake that was reduced by penalties, to become eligible again.
+    function topUpStake() external {
+        if (!isJuror(msg.sender)) revert NotJuror();
+        uint256 missing = JUROR_STAKE - stakeOf[msg.sender];
+        if (missing == 0) revert StakeAlreadyFull();
+        stakeOf[msg.sender] = JUROR_STAKE;
+        emit StakeToppedUp(msg.sender, missing);
+        stablecoin.safeTransferFrom(msg.sender, address(this), missing);
     }
 
     function isJuror(address account) public view returns (bool) {
@@ -250,7 +281,7 @@ contract Claims {
 
     /// @dev Partial Fisher-Yates shuffle over a copy of the juror list: each draw picks a
     ///      random remaining candidate and removes it, so nobody is picked twice. The claimant
-    ///      and anyone whose coverage has lapsed are skipped.
+    ///      anyone whose coverage has lapsed, and anyone with a reduced stake are skipped.
     ///      Cost grows with the number of jurors; fine for a testnet pool, a large pool would
     ///      want sortition (e.g. a sum tree) instead.
     function _drawJurors(uint256 seed, address claimant) internal view returns (address[] memory picked) {
@@ -268,7 +299,7 @@ contract Claims {
             remaining--;
 
             // External call in a loop is safe here: `pool` is our own immutable contract.
-            if (candidate == claimant || !pool.isCovered(candidate)) continue;
+            if (candidate == claimant || stakeOf[candidate] < JUROR_STAKE || !pool.isCovered(candidate)) continue;
             picked[count++] = candidate;
         }
         if (count < JURY_SIZE) revert NotEnoughJurors();
@@ -317,7 +348,8 @@ contract Claims {
 
         if (votesCast < QUORUM) {
             // Too few jurors showed up to trust the result. Draw a fresh jury rather than
-            // punishing the claimant for absent jurors. (Stage 5 slashes the no-shows.)
+            // punishing the claimant for absent jurors. The no-shows are slashed.
+            Settlement memory noShows = _settleJurors(claimId, j.round, false, false);
             j.round++;
             j.approveVotes = 0;
             j.denyVotes = 0;
@@ -326,6 +358,7 @@ contract Claims {
             j.seedBlock = SafeCast.toUint64(block.number);
             c.status = Status.Pending;
             emit JuryRedrawn(claimId, j.round);
+            _payJurors(noShows); // interactions last
             return;
         }
 
@@ -335,10 +368,72 @@ contract Claims {
         delete openClaimOf[c.claimant];
 
         emit ClaimResolved(claimId, approved, c.claimantAtFault, j.approveVotes, j.denyVotes);
+        Settlement memory settlement = _settleJurors(claimId, j.round, true, approved);
 
+        // Interactions last: every record and log above is final before any money moves.
         if (approved) {
             c.paidAmount = pool.payClaim(c.claimant, c.amount);
         }
+        _payJurors(settlement);
+    }
+
+    /// @dev Rewards and penalties for one jury round.
+    ///      - Voted with the majority: gets JUROR_REWARD from the pool plus an equal share of
+    ///        everything slashed from the others.
+    ///      - Voted against the majority, or didn't vote: loses SLASH_AMOUNT of stake.
+    ///      This makes honest voting the best strategy *if you expect others to be honest*: jurors
+    ///      are betting on the answer the rest of the jury will reach (a "Schelling point").
+    /// @param decided False when quorum failed: there is no majority, so only no-shows are
+    ///        slashed, nobody is rewarded, and slashed money goes to the pool.
+    ///      Only updates records; `_payJurors` moves the money afterwards.
+    function _settleJurors(uint256 claimId, uint32 round, bool decided, bool approved)
+        internal
+        returns (Settlement memory st)
+    {
+        address[] storage members = juryMembers[claimId][round];
+        address[] memory winners = new address[](members.length);
+        uint256 winnerCount = 0;
+        uint256 slashed = 0;
+
+        for (uint256 i; i < members.length; i++) {
+            address juror = members[i];
+            Ballot storage b = ballots[claimId][round][juror];
+            if (!b.voted) {
+                slashed += _slash(claimId, juror);
+            } else if (!decided) {
+                continue; // voted, but no verdict to agree or disagree with
+            } else if (b.approve == approved) {
+                winners[winnerCount++] = juror;
+            } else {
+                slashed += _slash(claimId, juror);
+            }
+        }
+
+        uint256 share = winnerCount > 0 ? slashed / winnerCount : 0;
+        uint256 leftover = slashed - share * winnerCount; // rounding dust, or all of it if no winners
+        emit JurorsSettled(claimId, round, winnerCount, slashed);
+
+        address[] memory majority = new address[](winnerCount);
+        for (uint256 i; i < winnerCount; i++) {
+            majority[i] = winners[i];
+        }
+        st = Settlement({winners: majority, share: share, leftover: leftover});
+    }
+
+    /// @dev Moves the money decided by `_settleJurors`.
+    function _payJurors(Settlement memory st) internal {
+        for (uint256 i; i < st.winners.length; i++) {
+            if (st.share > 0) stablecoin.safeTransfer(st.winners[i], st.share);
+            pool.payReward(st.winners[i], JUROR_REWARD);
+        }
+        if (st.leftover > 0) stablecoin.safeTransfer(address(pool), st.leftover);
+    }
+
+    function _slash(uint256 claimId, address juror) internal returns (uint256 amount) {
+        uint256 stake = stakeOf[juror];
+        amount = stake < SLASH_AMOUNT ? stake : SLASH_AMOUNT;
+        stakeOf[juror] = stake - amount;
+        emit JurorSlashed(claimId, juror, amount);
     }
 
     /// @dev Lets every juror of this round take new juries again (and unstake).

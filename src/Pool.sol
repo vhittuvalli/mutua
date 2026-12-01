@@ -184,6 +184,15 @@ contract Pool is Ownable {
         stablecoin.safeTransfer(to, paid);
     }
 
+    /// @notice Pay a juror their reward for voting with the majority. Pays whatever is left
+    ///         if the pool is nearly empty, rather than blocking the claim's resolution.
+    function payReward(address to, uint256 amount) external onlyClaims {
+        uint256 balance = stablecoin.balanceOf(address(this));
+        uint256 paid = amount < balance ? amount : balance;
+        emit PaidOut(to, amount, paid);
+        if (paid > 0) stablecoin.safeTransfer(to, paid);
+    }
+
     // ------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------
