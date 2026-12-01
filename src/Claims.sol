@@ -29,7 +29,7 @@ contract Claims {
         None, // claim id does not exist
         Pending, // filed, waiting for a jury to be selected
         Voting, // jury selected, votes being cast
-        Approved, // jury approved the claim (payout happens in stage 5)
+        Approved, // jury approved the claim and the pool paid it
         Denied, // jury rejected the claim
         Withdrawn // cancelled by the claimant before a decision
     }
@@ -42,7 +42,8 @@ contract Claims {
         uint256 amount; // requested payout, in stablecoin units
         string evidenceCid; // IPFS content id of photos / police report
         Status status;
-        bool claimantAtFault; // jury's verdict on fault; feeds the safety score in stage 5
+        bool claimantAtFault; // jury's verdict on fault; feeds the safety score
+        uint256 paidAmount; // what the pool actually paid (may be capped below `amount`)
     }
 
     /// @notice Jury state for one claim.
@@ -202,7 +203,8 @@ contract Claims {
             amount: amount,
             evidenceCid: evidenceCid,
             status: Status.Pending,
-            claimantAtFault: false
+            claimantAtFault: false,
+            paidAmount: 0
         });
         openClaimOf[msg.sender] = claimId;
         // Jurors are picked from the hash of a *later* block, which nobody knows yet.
@@ -333,6 +335,10 @@ contract Claims {
         delete openClaimOf[c.claimant];
 
         emit ClaimResolved(claimId, approved, c.claimantAtFault, j.approveVotes, j.denyVotes);
+
+        if (approved) {
+            c.paidAmount = pool.payClaim(c.claimant, c.amount);
+        }
     }
 
     /// @dev Lets every juror of this round take new juries again (and unstake).

@@ -8,8 +8,8 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 /// @title Mutua Pool
 /// @notice Shared insurance pool. Drivers join by registering a car and paying a
-///         monthly premium in a stablecoin. All premiums sit in this contract and
-///         later fund claim payouts (stage 3+) and year-end refunds (stage 5).
+///         monthly premium in a stablecoin. All premiums sit in this contract and fund
+///         claim payouts, juror rewards and year-end safety refunds.
 contract Pool is Ownable {
     using SafeERC20 for IERC20;
 
@@ -20,6 +20,9 @@ contract Pool is Ownable {
     /// @notice Coverage can never be prepaid further than this ahead of now,
     ///         so premium changes take effect within a year.
     uint256 public constant MAX_PREPAID = 12 * PERIOD;
+    /// @notice One claim can take at most this share of the pool (basis points, 10_000 = 100%),
+    ///         so a single huge claim can't drain everyone's money.
+    uint256 public constant MAX_CLAIM_SHARE_BPS = 2_500;
 
     struct Car {
         bytes32 vinHash; // keccak256 of the VIN, so the raw VIN is never public
@@ -43,6 +46,8 @@ contract Pool is Ownable {
     IERC20 public immutable stablecoin;
     uint256 public monthlyPremium;
     uint256 public memberCount;
+    /// @notice The Claims contract: the only address allowed to move money out of the pool.
+    address public claimsContract;
 
     mapping(address => Member) private members;
     /// @notice Which member currently insures a given car (prevents double-insuring one car).
@@ -54,6 +59,8 @@ contract Pool is Ownable {
     event PremiumPaid(address indexed member, uint256 months, uint256 amount, uint64 paidUntil);
     event Left(address indexed member, bytes32 indexed vinHash);
     event MonthlyPremiumUpdated(uint256 oldPremium, uint256 newPremium);
+    event ClaimsContractSet(address claimsContract);
+    event PaidOut(address indexed to, uint256 requested, uint256 paid);
 
     error ZeroAddress();
     error ZeroPremium();
@@ -63,6 +70,8 @@ contract Pool is Ownable {
     error NotMember();
     error InvalidMonths();
     error PrepaidTooFar();
+    error ClaimsAlreadySet();
+    error OnlyClaims();
 
     constructor(IERC20 _stablecoin, uint256 _monthlyPremium) Ownable(msg.sender) {
         if (address(_stablecoin) == address(0)) revert ZeroAddress();
@@ -139,6 +148,15 @@ contract Pool is Ownable {
     // Admin
     // ------------------------------------------------------------------
 
+    /// @notice Connect the Claims contract. Can only be done once, so the owner can't later
+    ///         swap in a contract that pays themselves.
+    function setClaimsContract(address _claims) external onlyOwner {
+        if (_claims == address(0)) revert ZeroAddress();
+        if (claimsContract != address(0)) revert ClaimsAlreadySet();
+        claimsContract = _claims;
+        emit ClaimsContractSet(_claims);
+    }
+
     /// @notice Change the flat monthly premium. Applies to future payments only.
     /// @dev Temporary: stage 7 replaces the flat premium with risk-based pricing.
     function setMonthlyPremium(uint256 newPremium) external onlyOwner {
@@ -146,6 +164,24 @@ contract Pool is Ownable {
         uint256 oldPremium = monthlyPremium;
         monthlyPremium = newPremium;
         emit MonthlyPremiumUpdated(oldPremium, newPremium);
+    }
+
+    // ------------------------------------------------------------------
+    // Payouts (called by the Claims contract)
+    // ------------------------------------------------------------------
+
+    modifier onlyClaims() {
+        if (msg.sender != claimsContract) revert OnlyClaims();
+        _;
+    }
+
+    /// @notice Pay an approved claim, capped at MAX_CLAIM_SHARE_BPS of the pool.
+    /// @return paid What was actually sent (less than `requested` if the cap applied).
+    function payClaim(address to, uint256 requested) external onlyClaims returns (uint256 paid) {
+        uint256 cap = stablecoin.balanceOf(address(this)) * MAX_CLAIM_SHARE_BPS / 10_000;
+        paid = requested < cap ? requested : cap;
+        emit PaidOut(to, requested, paid);
+        stablecoin.safeTransfer(to, paid);
     }
 
     // ------------------------------------------------------------------

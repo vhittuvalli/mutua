@@ -27,6 +27,7 @@ contract ClaimsTest is Test {
         usdc = new MockUSDC();
         pool = new Pool(IERC20(address(usdc)), PREMIUM);
         claims = new Claims(pool);
+        pool.setClaimsContract(address(claims));
 
         usdc.mint(alice, 10_000e6);
         vm.startPrank(alice);

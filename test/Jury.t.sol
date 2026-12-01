@@ -26,6 +26,7 @@ contract JuryTest is Test {
         usdc = new MockUSDC();
         pool = new Pool(IERC20(address(usdc)), PREMIUM);
         claims = new Claims(pool);
+        pool.setClaimsContract(address(claims));
 
         members.push(alice);
         for (uint256 i = 1; i <= 7; i++) {
@@ -355,6 +356,28 @@ contract JuryTest is Test {
         assertEq(uint8(c.status), uint8(Claims.Status.Approved));
         assertFalse(c.claimantAtFault);
         assertEq(claims.openClaimOf(alice), 0);
+    }
+
+    function test_ApprovedClaimIsPaidFromPool() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        uint256 aliceBefore = usdc.balanceOf(alice);
+        uint256 poolBefore = pool.poolBalance(); // 8 members x 6 months x $100 = $4,800
+        _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
+        claims.resolve(id);
+
+        // Asked for $2,500, but one claim can take at most 25% of $4,800 = $1,200.
+        uint256 expected = poolBefore / 4;
+        assertEq(claims.getClaim(id).paidAmount, expected);
+        assertEq(usdc.balanceOf(alice), aliceBefore + expected);
+    }
+
+    function test_DeniedClaimIsNotPaid() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        uint256 aliceBefore = usdc.balanceOf(alice);
+        _votes(id, jury, [false, false, false, false, false], [false, false, false, false, false], 5);
+        claims.resolve(id);
+        assertEq(claims.getClaim(id).paidAmount, 0);
+        assertEq(usdc.balanceOf(alice), aliceBefore);
     }
 
     function test_MajorityDenies() public {
