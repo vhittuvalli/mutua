@@ -611,20 +611,19 @@ contract JuryTest is Test {
         assertFalse(claims.getBallot(id, 0, jury[4]).voted);
     }
 
-    function test_WithdrawDuringVotingReleasesJury() public {
+    /// Penalty dodge: votes are going against the claimant during the reveal phase, so they
+    /// try to withdraw before the denial (and its 50% safety penalty) lands.
+    function test_RevertWhen_WithdrawingToDodgeDenial() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
-        _votes(id, jury, [false, false, false, false, false], [false, false, false, false, false], 2);
+        for (uint256 i; i < 5; i++) {
+            _commit(id, jury[i], false, false);
+        }
+        _reveal(id, jury[0], false, false);
+        _reveal(id, jury[1], false, false);
 
         vm.prank(alice);
-        claims.withdrawClaim(id); // votes are going against her
-
-        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Withdrawn));
-        for (uint256 i; i < jury.length; i++) {
-            assertEq(claims.activeAssignments(jury[i]), 0);
-        }
-        vm.prank(jury[2]);
-        vm.expectRevert(Claims.NotVoting.selector);
-        claims.commitVote(id, bytes32("x"));
+        vm.expectRevert(Claims.NotPending.selector);
+        claims.withdrawClaim(id);
     }
 
     function test_RevertWhen_WithdrawingDecidedClaim() public {

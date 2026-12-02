@@ -37,7 +37,7 @@ contract Claims {
         Voting, // jury selected, votes being committed / revealed
         Approved, // jury approved the claim and the pool paid it
         Denied, // jury rejected the claim
-        Withdrawn // cancelled by the claimant before a decision
+        Withdrawn // cancelled by the claimant before a jury was seated
     }
 
     struct Claim {
@@ -507,18 +507,17 @@ contract Claims {
         return false;
     }
 
-    /// @notice Abandon your own claim before it is decided. Releases the jury if one was seated.
-    /// @dev Withdrawing is final for that accident: afterwards you can only claim for accidents
-    ///      that happen later. Otherwise a claimant could watch the (public) jury draw or early
-    ///      votes, withdraw, refile the same accident and re-roll the jury until it's friendly.
+    /// @notice Abandon your own claim before a jury is seated.
+    /// @dev Two rules stop withdrawals being used to game the jury:
+    ///      1. Only while Pending. Once jurors start revealing, a claimant could see the votes
+    ///         going against them and withdraw to dodge the denied-claim safety penalty.
+    ///      2. Final for that accident: afterwards you can only claim for later accidents.
+    ///         Otherwise a claimant could see the (public) jury draw, withdraw, refile the same
+    ///         accident and re-roll the jury until it's friendly.
     function withdrawClaim(uint256 claimId) external {
         Claim storage c = claims[claimId];
         if (c.claimant != msg.sender) revert NotClaimant();
-        if (c.status == Status.Voting) {
-            _releaseJury(claimId, juries[claimId].round);
-        } else if (c.status != Status.Pending) {
-            revert NotPending();
-        }
+        if (c.status != Status.Pending) revert NotPending();
 
         c.status = Status.Withdrawn;
         delete openClaimOf[msg.sender];
