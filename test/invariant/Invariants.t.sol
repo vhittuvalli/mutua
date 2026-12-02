@@ -57,16 +57,23 @@ contract InvariantsTest is Test {
         assertGe(usdc.balanceOf(address(pool)), pool.reservedForRefunds());
     }
 
-    /// The Claims contract holds exactly the jurors' stakes: nothing more (no stuck money),
-    /// nothing less (every stake can be withdrawn).
-    function invariant_ClaimsHoldsExactlyTheStakes() public view {
-        uint256 stakes;
+    /// The Claims contract holds exactly the jurors' stakes plus the bonds of open claims:
+    /// nothing more (no stuck money), nothing less (every stake and bond can be paid back).
+    function invariant_ClaimsHoldsExactlyStakesAndBonds() public view {
+        uint256 held;
         for (uint256 i; i < actors.length; i++) {
             uint256 stake = claims.stakeOf(actors[i]);
             assertLe(stake, claims.JUROR_STAKE());
-            stakes += stake;
+            held += stake;
         }
-        assertEq(usdc.balanceOf(address(claims)), stakes);
+        for (uint256 id = 1; id <= claims.claimCount(); id++) {
+            Claims.Claim memory c = claims.getClaim(id);
+            bool open = c.status == Claims.Status.Pending || c.status == Claims.Status.Voting;
+            if (open) assertEq(c.bond, claims.bondFor(c.amount));
+            else assertEq(c.bond, 0); // returned or forfeited exactly once
+            held += c.bond;
+        }
+        assertEq(usdc.balanceOf(address(claims)), held);
     }
 
     /// The running refund-weight total always matches the sum of members' weights, for this

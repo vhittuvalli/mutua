@@ -32,6 +32,7 @@ contract ClaimsTest is Test {
         usdc.mint(alice, 10_000e6);
         vm.startPrank(alice);
         usdc.approve(address(pool), type(uint256).max);
+        usdc.approve(address(claims), type(uint256).max); // for the claimant bond
         pool.join(ALICE_VIN, "Honda", "Accord", 2019, CAR_VALUE); // covered [t0, t0 + 30d)
         vm.stopPrank();
         t0 = vm.getBlockTimestamp();

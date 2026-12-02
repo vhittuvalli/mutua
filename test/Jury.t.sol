@@ -487,7 +487,8 @@ contract JuryTest is Test {
         uint256 aliceBefore = usdc.balanceOf(alice);
         _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
         claims.resolve(id);
-        assertEq(usdc.balanceOf(alice), aliceBefore); // not paid until the week's batch settles
+        // Only the $250 bond comes back now; the payout waits for the week's batch.
+        assertEq(usdc.balanceOf(alice), aliceBefore + 250e6);
         uint256 poolBefore = pool.poolBalance(); // $4,800 of premiums - 5 x $5 juror rewards
 
         _settle(id);
@@ -495,7 +496,7 @@ contract JuryTest is Test {
         uint256 expected = poolBefore / 4;
         assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Paid));
         assertEq(claims.getClaim(id).paidAmount, expected);
-        assertEq(usdc.balanceOf(alice), aliceBefore + expected);
+        assertEq(usdc.balanceOf(alice), aliceBefore + 250e6 + expected);
     }
 
     function test_VerdictLowersClaimantSafetyScore() public {
