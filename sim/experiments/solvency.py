@@ -1,8 +1,9 @@
 """Experiment 1: how much surplus to refund, how much one claim may take, and how to pay
 claims when many arrive at once.
 
-Part A sweeps refund share x per-claim cap (the contract's sequential payouts).
-Part B compares sequential payouts with the proposed monthly pro-rata batch, in hail months.
+Part A sweeps refund share x per-claim cap (with the contract's pro-rata batch payouts).
+Part B compares the old sequential payouts with pro-rata batches of different budgets, in hail
+months. This experiment is why the contract switched to pro-rata in stage 7b.
 Each configuration: 30 random 10-year pools of 1,000 drivers.
 """
 
@@ -75,7 +76,7 @@ def part_a():
         "Experiment 1A: refund share vs per-claim cap",
         ["conditions", "refund share", "claim cap", "avg damage paid", "refund rate", "hail claimants paid nothing"],
         rows,
-        notes=f"{SEEDS} runs x 10 years x 1,000 drivers per cell, sequential payouts (the contract). "
+        notes=f"{SEEDS} runs x 10 years x 1,000 drivers per cell, pro-rata batch payouts (the contract). "
         "Deployed: 50% refund, 25% cap.",
     )
 
@@ -83,10 +84,10 @@ def part_a():
 # --------------------------------------------------------------------------- part B
 
 MODES = [
-    ("sequential (contract)", Params()),
-    ("pro-rata, 50% budget", Params(payout_mode="prorata", monthly_budget_share=0.50)),
-    ("pro-rata, 75% budget", Params(payout_mode="prorata", monthly_budget_share=0.75)),
-    ("pro-rata, 100% budget", Params(payout_mode="prorata", monthly_budget_share=1.00)),
+    ("sequential (old contract)", Params(payout_mode="sequential")),
+    ("pro-rata, 50% budget", Params(batch_budget_share=0.50)),
+    ("pro-rata, 75% budget", Params(batch_budget_share=0.75)),
+    ("pro-rata, 100% budget (contract)", Params()),
 ]
 
 

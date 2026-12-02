@@ -28,11 +28,14 @@ class Params:
     # Payouts (Pool.MAX_CLAIM_SHARE_BPS, REFUND_SHARE_BPS)
     max_claim_share: float = 0.25
     refund_share: float = 0.5
-    # "sequential" = the contract today: each approved claim is paid the moment it's resolved.
-    # "prorata" = proposed alternative: claims approved in the same month are paid together,
-    # and if they exceed `monthly_budget_share` of the pool, everyone gets the same percentage.
-    payout_mode: str = "sequential"
-    monthly_budget_share: float = 0.5
+    # "prorata" = the contract (Claims.settleBatch): claims approved in the same period are paid
+    # together; each is capped at max_claim_share of the pool, and if they still add up to more
+    # than `batch_budget_share` of the pool, everyone gets the same percentage. The contract
+    # batches weekly; the simulation steps monthly, so it batches monthly.
+    # "sequential" = the old contract (stages 3-7): each claim paid the moment it's resolved,
+    # first come first served.
+    payout_mode: str = "prorata"
+    batch_budget_share: float = 1.0
 
     # Safety score penalties (Pool.PENALTY_*)
     penalty_not_at_fault: float = 0.10
@@ -101,19 +104,20 @@ def apply_penalty(score: float, points: float) -> float:
 
 
 def claim_payout(requested: float, available: float, p: Params) -> float:
-    """Pool.payClaim: capped at max_claim_share of the pool's available money."""
+    """One claim on its own: capped at max_claim_share of the pool's available money (the old
+    sequential payClaim, and a batch of one under pro-rata)."""
     return min(requested, available * p.max_claim_share)
 
 
 def prorata_payouts(amounts: np.ndarray, available: float, p: Params) -> np.ndarray:
-    """Proposed batch payout: everyone approved this period gets the same share of their
-    claim, limited to `monthly_budget_share` of the pool."""
-    amounts = np.asarray(amounts, dtype=float)
-    total = amounts.sum()
+    """Pool.quoteBatch: cap each claim at max_claim_share of the pool, then if the batch still
+    exceeds `batch_budget_share` of the pool, scale everyone by the same factor."""
+    capped = np.minimum(np.asarray(amounts, dtype=float), available * p.max_claim_share)
+    total = capped.sum()
     if total <= 0:
-        return np.zeros_like(amounts)
-    factor = min(1.0, available * p.monthly_budget_share / total)
-    return amounts * factor
+        return np.zeros_like(capped)
+    factor = min(1.0, available * p.batch_budget_share / total)
+    return capped * factor
 
 
 def refund_pot(premiums: float, payouts: float, available: float, p: Params) -> float:
