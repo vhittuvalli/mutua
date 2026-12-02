@@ -15,6 +15,7 @@ from .rules import (
     Params,
     claim_payout,
     claim_penalty,
+    prorata_payouts,
     history_multiplier,
     jury_verdict,
     juror_settlement,
@@ -67,6 +68,10 @@ class Results:
     payouts_received: np.ndarray
     juror_earnings: np.ndarray
     yearly: dict[str, np.ndarray] = field(default_factory=dict)  # name -> array[years]
+    # One entry per approved genuine claim: share of the damage actually paid, and whether
+    # it happened in a hailstorm month.
+    claim_paid_fraction: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    claim_in_catastrophe: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
 
     def by_type(self, values: np.ndarray) -> dict[str, float]:
         """Mean of a per-driver array for each driver type."""
@@ -120,6 +125,8 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         "genuine_denied", "shortfall", "catastrophe",
     ]  # fmt: skip
     yearly = {k: np.zeros(w.years) for k in yearly_keys}
+    paid_fraction: list[float] = []
+    in_catastrophe: list[bool] = []
 
     for year in range(w.years):
         score = np.ones(n)
@@ -148,6 +155,17 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                 crashed |= hail
             # Fake claims from fraudsters (only if they didn't really crash this month).
             fake = ~crashed & (rng.random(n) < fake_p)
+
+            batch: list[tuple[int, float, bool, bool]] = []  # prorata: approved this month
+
+            def _record_payout(i, amount, paid, genuine, at_fault_verdict, _y=y, _cat=month == catastrophe_month):
+                payouts_received[i] += paid
+                _y["shortfall"] += amount - paid if genuine else 0.0
+                _y["fake_approved"] += not genuine
+                if genuine:
+                    paid_fraction.append(paid / amount)
+                    in_catastrophe.append(_cat)
+                score[i] = max(0.0, score[i] - claim_penalty(True, at_fault_verdict, paid, car_value[i], p))
 
             claimants = np.flatnonzero(crashed | fake)
             rng.shuffle(claimants)
@@ -192,24 +210,30 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                 )
                 at_fault_verdict = fault_votes * 2 > len(jury)
 
-                paid = 0.0
-                if approved:
+                if approved and p.payout_mode == "prorata":
+                    batch.append((i, amount, genuine, at_fault_verdict))  # paid at month end
+                elif approved:
                     paid = claim_payout(amount, balance, p)
                     balance -= paid
-                    payouts_received[i] += paid
                     y["payouts"] += paid
-                    y["shortfall"] += amount - paid if genuine else 0.0
-                    y["fake_approved"] += not genuine
-                elif genuine:
-                    y["genuine_denied"] += 1
-
-                score[i] = max(0.0, score[i] - claim_penalty(approved, at_fault_verdict, paid, car_value[i], p))
+                    _record_payout(i, amount, paid, genuine, at_fault_verdict)
+                else:
+                    y["genuine_denied"] += genuine
+                    score[i] = max(0.0, score[i] - claim_penalty(False, at_fault_verdict, 0.0, car_value[i], p))
 
                 gains = juror_settlement(votes, approved, p)
                 rewards = sum(p.juror_reward for g in gains if g > 0)
                 balance -= rewards
                 y["juror_rewards"] += rewards
                 juror_earnings[jury] += gains
+
+            if batch:  # prorata: pay this month's approved claims together
+                amounts = np.array([b[1] for b in batch])
+                paid_all = prorata_payouts(amounts, balance, p)
+                balance -= paid_all.sum()
+                y["payouts"] += paid_all.sum()
+                for (i, amount, genuine, at_fault_verdict), paid in zip(batch, paid_all):
+                    _record_payout(i, amount, paid, genuine, at_fault_verdict)
 
         # Year end: driving-data penalties, then refunds.
         score = np.maximum(0.0, score - rng.uniform(driving_lo, driving_hi))
@@ -237,6 +261,8 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         payouts_received=payouts_received,
         juror_earnings=juror_earnings,
         yearly=yearly,
+        claim_paid_fraction=np.array(paid_fraction),
+        claim_in_catastrophe=np.array(in_catastrophe, dtype=bool),
     )
 
 

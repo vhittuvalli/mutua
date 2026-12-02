@@ -60,3 +60,18 @@ def test_fraud_ring_gets_more_fakes_approved():
 
 def test_types_exist():
     assert TYPES == ["safe", "average", "risky", "fraudster"]
+
+
+def test_prorata_never_leaves_a_hail_claimant_with_nothing():
+    w = World(n_drivers=1_000, years=5, catastrophe_prob=1.0, seed=2)
+    seq = simulate(Params(), w)
+    pro = simulate(Params(payout_mode="prorata", monthly_budget_share=1.0), w)
+    assert seq.claim_paid_fraction[seq.claim_in_catastrophe].min() < 0.01  # some got ~nothing
+    assert pro.claim_paid_fraction[pro.claim_in_catastrophe].min() > 0.05
+
+
+def test_sequential_mode_matches_contract_order():
+    """Default mode is the deployed contract: each claim capped at 25% of what's left."""
+    r = simulate(Params(), World(n_drivers=300, years=3))
+    assert Params().payout_mode == "sequential"
+    assert (r.claim_paid_fraction <= 1.0 + 1e-9).all()

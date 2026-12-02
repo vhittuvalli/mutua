@@ -118,3 +118,21 @@ def test_settlement_no_show():  # test_NoShowIsSlashed
     gains = juror_settlement([True, True, True, True, None], True, P)
     assert gains[:4] == pytest.approx([7.5] * 4)
     assert gains[4] == -10
+
+
+# --- proposed pro-rata payouts ---------------------------------------------------------
+
+
+def test_prorata_pays_everyone_the_same_share():
+    from mutua_sim.rules import prorata_payouts
+
+    p = P.with_(payout_mode="prorata", monthly_budget_share=0.5)
+    paid = prorata_payouts(np.array([5_000.0] * 100), 300_000, p)  # $500k claimed, $150k budget
+    assert paid == pytest.approx([1_500.0] * 100)  # everyone 30%
+
+
+def test_prorata_pays_in_full_under_budget():
+    from mutua_sim.rules import prorata_payouts
+
+    paid = prorata_payouts(np.array([1_000.0, 2_000.0]), 100_000, P)
+    assert paid == pytest.approx([1_000.0, 2_000.0])
