@@ -33,16 +33,18 @@ contract Claims {
     /// @notice Approved claims are paid in weekly batches. Everyone approved in the same week
     ///         shares the pool fairly (see `Pool.quoteBatch`), instead of first-come-first-served.
     uint256 public constant PAYOUT_BATCH = 7 days;
-    /// @notice Claimant bond: a deposit of 10% of the claim, at most $500, paid when filing.
+    /// @notice Claimant bond: a deposit of 10% of the claim, at most $1,000, paid when filing.
     ///         Returned if the claim is approved (or withdrawn before a jury is seated). If the
-    ///         majority denies it, half goes to the jurors who voted deny and half to the pool.
+    ///         majority denies it, it is split among the jurors who voted deny.
     /// @dev Without it, voting "approve" on everything without reading the evidence pays better
     ///      than diligence (~95% of claims are genuine, so it matches the majority almost always).
-    ///      The bond rewards catching fakes, which lazy approvers never do (experiment 3). Only
-    ///      half goes to jurors so that on a toss-up claim, "deny" isn't tempting just for the money.
+    ///      The bond rewards catching fakes, which lazy approvers never do. Experiment 3: with this
+    ///      bond a diligent juror earns ~$3.50 more per claim than a lazy one. A $500 cap with half
+    ///      going to the pool was tested too, and lazy approving still won.
     uint256 public constant BOND_BPS = 1_000; // 10%
-    uint256 public constant MAX_BOND = 500e6; // $500
-    uint256 public constant BOND_TO_JURORS_BPS = 5_000; // 50% to deny-voters, 50% to the pool
+    uint256 public constant MAX_BOND = 1_000e6; // $1,000
+    /// @notice Share of a forfeited bond paid to the deny-voters; the rest goes to the pool.
+    uint256 public constant BOND_TO_JURORS_BPS = 10_000; // 100%
 
     enum Status {
         None, // claim id does not exist
@@ -293,7 +295,7 @@ contract Claims {
         stablecoin.safeTransferFrom(msg.sender, address(this), bond);
     }
 
-    /// @notice The bond required to file a claim for `amount`: 10%, capped at MAX_BOND.
+    /// @notice The bond required to file a claim for `amount`: BOND_BPS, capped at MAX_BOND.
     function bondFor(uint256 amount) public pure returns (uint256) {
         uint256 bond = amount * BOND_BPS / 10_000;
         return bond < MAX_BOND ? bond : MAX_BOND;
@@ -466,8 +468,8 @@ contract Claims {
 
         emit ClaimResolved(claimId, approved, c.claimantAtFault, j.approveVotes, j.denyVotes);
 
-        // Approved: the bond goes back to the claimant. Denied: half to the deny-voters (added to
-        // their settlement), half to the pool (with the slashing leftovers).
+        // Approved: the bond goes back to the claimant. Denied: BOND_TO_JURORS_BPS of it to the
+        // deny-voters (added to their settlement), any rest to the pool (with slashing leftovers).
         uint256 bond = c.bond;
         c.bond = 0;
         uint256 bondToJurors = approved ? 0 : bond * BOND_TO_JURORS_BPS / 10_000;

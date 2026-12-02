@@ -756,10 +756,10 @@ contract JuryTest is Test {
 
     // --------------------------- claimant bond ---------------------------
 
-    function test_BondIsTenPercentCappedAt500() public view {
+    function test_BondIsTenPercentCappedAt1000() public view {
         assertEq(claims.bondFor(2_500e6), 250e6);
-        assertEq(claims.bondFor(5_000e6), 500e6);
-        assertEq(claims.bondFor(18_000e6), 500e6); // capped
+        assertEq(claims.bondFor(10_000e6), 1_000e6);
+        assertEq(claims.bondFor(18_000e6), 1_000e6); // capped
         assertEq(claims.bondFor(9), 0); // dust-size claims round to no bond
     }
 
@@ -767,7 +767,7 @@ contract JuryTest is Test {
         amount = bound(amount, 0, 1e18);
         uint256 bond = claims.bondFor(amount);
         assertLe(bond, amount / 10);
-        assertLe(bond, 500e6);
+        assertLe(bond, 1_000e6);
     }
 
     function test_FilingTakesTheBond() public {
@@ -799,8 +799,8 @@ contract JuryTest is Test {
         assertEq(claims.getClaim(id).bond, 0);
     }
 
-    /// Fake caught: half the $250 bond is split among the deny-voters, half goes to the pool.
-    function test_DeniedClaimBondGoesToDenyVotersAndPool() public {
+    /// Fake caught: the $250 bond is split among the deny-voters.
+    function test_DeniedClaimBondGoesToDenyVoters() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
         uint256 aliceBefore = usdc.balanceOf(alice);
         _votes(id, jury, [false, false, false, false, true], [false, false, false, false, false], 5);
@@ -808,16 +808,16 @@ contract JuryTest is Test {
         uint256 poolBefore = pool.poolBalance();
 
         vm.expectEmit(address(claims));
-        emit Claims.BondForfeited(id, 125e6, 125e6);
+        emit Claims.BondForfeited(id, 250e6, 0);
         claims.resolve(id);
 
-        // 4 deny-voters split $125 of bond + the lazy approver's $10 slash = $33.75 each, + $5.
+        // 4 deny-voters split the $250 bond + the lazy approver's $10 slash = $65 each, + $5.
         for (uint256 i; i < 4; i++) {
-            assertEq(usdc.balanceOf(jury[i]), before[i] + 5e6 + 33.75e6);
+            assertEq(usdc.balanceOf(jury[i]), before[i] + 5e6 + 65e6);
         }
         assertEq(usdc.balanceOf(jury[4]), before[4]); // the approver gets nothing (and is slashed)
         assertEq(claims.stakeOf(jury[4]), STAKE - 10e6);
-        assertEq(pool.poolBalance(), poolBefore - 4 * 5e6 + 125e6);
+        assertEq(pool.poolBalance(), poolBefore - 4 * 5e6); // pool only paid the rewards
         assertEq(usdc.balanceOf(alice), aliceBefore); // bond not returned
     }
 
@@ -830,7 +830,7 @@ contract JuryTest is Test {
         uint256 diligent = usdc.balanceOf(jury[0]) - before[0];
         uint256 lazy = usdc.balanceOf(jury[3]) - before[3];
         assertEq(lazy, 0);
-        assertEq(diligent, 5e6 + uint256(125e6 + 20e6) / 3); // reward + share of bond and slashes
+        assertEq(diligent, 5e6 + uint256(250e6 + 20e6) / 3); // reward + share of bond and slashes
     }
 
     function test_RedrawKeepsTheBond() public {

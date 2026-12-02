@@ -19,7 +19,7 @@ JURORS = 300  # registered jurors in a 1,000-member pool (30%)
 FAKE_CLAIM = 9_000.0  # typical fake claim (30-60% of a $20k car)
 CLAIMS_PER_MEMBER_YEAR = 1  # each ring member files one fake claim a year
 RING_SIZES = [1, 5, 10, 20, 30, 45, 60, 90, 120, 150]
-BOND = claimant_bond(FAKE_CLAIM, Params())  # contract bond ($500 cap), lost when a fake is caught
+BOND = claimant_bond(FAKE_CLAIM, Params())  # contract bond ($1,000 cap), lost when a fake is caught
 
 
 def capture_prob(ring: int, jurors: int, seats: int = 5, need: int = 3) -> float:
@@ -78,7 +78,7 @@ def main():
         notes=f"{JURORS} registered jurors. Each ring member pays a $20k-car premium "
         f"(${yearly_cost:,.0f}/yr) and files one ${FAKE_CLAIM:,.0f} fake claim a year. "
         "Ignores the 25% per-claim cap and safety penalties, so it overstates the ring's profit. "
-        f"The last column adds the contract's claimant bond (10%, max $500: ${BOND:,.0f} here), "
+        f"The last column adds the contract's claimant bond (10%, max $1,000: ${BOND:,.0f} here), "
         "lost on every fake that's caught.",
     )
 

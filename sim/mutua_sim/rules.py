@@ -59,8 +59,8 @@ class Params:
     # Claimant bond (Claims.BOND_BPS, MAX_BOND, BOND_TO_JURORS_BPS): posted when filing,
     # returned on approval; on denial split between the deny-voters and the pool.
     bond_share: float = 0.10
-    bond_cap: float = 500.0
-    bond_to_jurors: float = 0.5
+    bond_cap: float = 1_000.0
+    bond_to_jurors: float = 1.0
 
     def with_(self, **changes) -> "Params":
         return replace(self, **changes)

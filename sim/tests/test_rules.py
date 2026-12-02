@@ -126,16 +126,16 @@ def test_settlement_minority_slashed():  # test_MinorityIsSlashedAndMajoritySpli
     assert gains[3:] == [-10, -10]
 
 
-def test_bond_matches_contract():  # test_BondIsTenPercentCappedAt500
+def test_bond_matches_contract():  # test_BondIsTenPercentCappedAt1000
     assert claimant_bond(2_500, P) == 250
-    assert claimant_bond(5_000, P) == 500
-    assert claimant_bond(18_000, P) == 500
-    assert bond_to_jurors(2_500, P) == 125
+    assert claimant_bond(10_000, P) == 1_000
+    assert claimant_bond(18_000, P) == 1_000
+    assert bond_to_jurors(2_500, P) == 250
 
 
-def test_settlement_bond_to_deny_voters():  # test_DeniedClaimBondGoesToDenyVotersAndPool
+def test_settlement_bond_to_deny_voters():  # test_DeniedClaimBondGoesToDenyVoters
     gains = juror_settlement([False, False, False, False, True], False, P, bonus=bond_to_jurors(2_500, P))
-    assert gains[:4] == pytest.approx([5 + 33.75] * 4)
+    assert gains[:4] == pytest.approx([5 + 65] * 4)
     assert gains[4] == -10
 
 

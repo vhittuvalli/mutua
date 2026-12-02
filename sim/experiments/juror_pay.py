@@ -36,7 +36,8 @@ SCHEMES = {
     "flat $5, no penalties": dict(p=Params(bond_share=0.0, slash_amount=0.0)),
     "5% bond, all to deny-voters": dict(p=Params(bond_share=0.05, bond_cap=1e12, bond_to_jurors=1.0)),
     "10% bond, all to deny-voters": dict(p=Params(bond_share=0.10, bond_cap=1e12, bond_to_jurors=1.0)),
-    "10% bond <= $500, half to deny-voters (contract)": dict(p=Params()),
+    "10% bond <= $500, half to deny-voters": dict(p=Params(bond_cap=500, bond_to_jurors=0.5)),
+    "10% bond <= $1,000, all to deny-voters (contract)": dict(p=Params()),
 }
 
 
@@ -107,9 +108,9 @@ def main():
         f"{TRIALS:,} simulated claims, {FAKE_SHARE:.0%} fake, diligent jurors {ACCURACY:.0%} accurate. "
         f"Profits include the juror's share of the refund pot lost to approved fakes "
         f"({POOL_MEMBERS:,} members); the 'refund pot effect' column is how much of the diligent-vs-lazy "
-        "gap that accounts for. The contract's bond pays deny-voters only half, so that on a "
-        "toss-up claim voting deny isn't tempting just for the money (not modeled here: jurors "
-        "have fixed accuracy).",
+        "gap that accounts for. Not modeled: a bond makes a correct deny pay more than a correct "
+        "approve, which could tilt jurors toward deny on toss-up claims (jurors here have fixed "
+        "accuracy).",
     )
 
     lazy_counts = range(6)
