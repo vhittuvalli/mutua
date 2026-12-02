@@ -134,6 +134,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
 
     for year in range(w.years):
         score = np.ones(n)
+        claim_free = np.ones(n, dtype=bool)
         hist = np.array([history_multiplier(s, p) for s in last_score])
         premium = (p.base_premium + car_value * p.value_rate) * hist  # = monthly_premium
         year_premiums = np.zeros(n)
@@ -183,7 +184,9 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                     # Would filing cost more (lost refund + higher premium) than it pays?
                     payout = claim_payout(amount, available, p)
                     new_score = max(0.0, score[i] - claim_penalty(True, bool(fault[i]), payout, car_value[i], p))
-                    w_now, w_after = score_weight(np.array([score[i], new_score]), p)
+                    w_now, w_after = score_weight(
+                        np.array([score[i], new_score]), p, np.array([claim_free[i], False])
+                    )
                     refund_loss = refund_rate_est * year_premiums[i] * 12 / (month + 1) * (w_now - w_after)
                     base = p.base_premium + car_value[i] * p.value_rate
                     premium_rise = 12 * base * (history_multiplier(new_score, p) - history_multiplier(score[i], p))
@@ -197,6 +200,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
 
                 y["claims_filed"] += 1
                 y["fake_filed"] += not genuine
+                claim_free[i] = False
 
                 # Jury: 5 random jurors other than the claimant.
                 pool_ids = juror_ids[juror_ids != i]
@@ -250,12 +254,12 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         # Year end: driving-data penalties, then refunds.
         score = np.maximum(0.0, score - rng.uniform(driving_lo, driving_hi))
         pot = refund_pot(y["premiums"], y["payouts"] + y["juror_rewards"], balance, p)
-        paid_refunds = refunds(pot, year_premiums, score, p)
+        paid_refunds = refunds(pot, year_premiums, score, p, claim_free)
         balance -= paid_refunds.sum()
         y["refund_pot"] = pot
         y["end_balance"] = balance
 
-        total_weight = (year_premiums * score_weight(score, p)).sum()
+        total_weight = (year_premiums * score_weight(score, p, claim_free)).sum()
         refund_rate_est = pot / total_weight if total_weight > 0 else 0.0
         premiums_paid += year_premiums
         refunds_received += paid_refunds

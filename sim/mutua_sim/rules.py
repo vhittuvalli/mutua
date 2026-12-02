@@ -122,8 +122,9 @@ def refund_pot(premiums: float, payouts: float, available: float, p: Params) -> 
     return min(pot, available)
 
 
-def score_weight(scores: np.ndarray, p: Params) -> np.ndarray:
-    """How a safety score turns into refund weight (per dollar of premium)."""
+def score_weight(scores: np.ndarray, p: Params, claim_free: np.ndarray | None = None) -> np.ndarray:
+    """How a safety score turns into refund weight (per dollar of premium). `claim_free` (who
+    filed no claim this year) is only used by the "no_claims" formula."""
     scores = np.asarray(scores, dtype=float)
     if p.refund_formula == "linear":  # what the contract does
         return scores
@@ -132,13 +133,17 @@ def score_weight(scores: np.ndarray, p: Params) -> np.ndarray:
     if p.refund_formula == "threshold":  # all-or-nothing above a cutoff
         return (scores >= p.threshold).astype(float)
     if p.refund_formula == "no_claims":  # the original idea: only claim-free drivers
-        return (scores >= 1.0).astype(float)
+        if claim_free is None:
+            raise ValueError("no_claims formula needs claim_free")
+        return np.asarray(claim_free, dtype=float)
     raise ValueError(f"unknown refund formula {p.refund_formula!r}")
 
 
-def refunds(pot: float, premiums: np.ndarray, scores: np.ndarray, p: Params) -> np.ndarray:
+def refunds(
+    pot: float, premiums: np.ndarray, scores: np.ndarray, p: Params, claim_free: np.ndarray | None = None
+) -> np.ndarray:
     """Pool.claimRefund for every member: pot x (premium x weight) / total."""
-    weights = np.asarray(premiums, dtype=float) * score_weight(scores, p)
+    weights = np.asarray(premiums, dtype=float) * score_weight(scores, p, claim_free)
     total = weights.sum()
     if pot <= 0 or total <= 0:
         return np.zeros_like(weights)

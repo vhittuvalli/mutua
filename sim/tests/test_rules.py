@@ -95,7 +95,10 @@ def test_alternative_formulas():
     scores = np.array([1.0, 0.5])
     assert refunds(100, premiums, scores, P.with_(refund_formula="squared")) == pytest.approx([80, 20])
     assert refunds(100, premiums, scores, P.with_(refund_formula="threshold")) == pytest.approx([100, 0])
-    assert refunds(100, premiums, scores, P.with_(refund_formula="no_claims")) == pytest.approx([100, 0])
+    no_claims = P.with_(refund_formula="no_claims")
+    assert refunds(100, premiums, scores, no_claims, claim_free=np.array([True, False])) == pytest.approx([100, 0])
+    # Driving penalties don't matter under "no claims": both claim-free -> equal split.
+    assert refunds(100, premiums, np.array([0.97, 0.9]), no_claims, np.array([True, True])) == pytest.approx([50, 50])
 
 
 # --- jury: Jury.t.sol --------------------------------------------------------------------
