@@ -24,18 +24,20 @@ contract Claims {
     uint256 public constant JUROR_REWARD = 5e6; // $5
     /// @notice Jurors per claim. Odd, so a full jury can't tie.
     uint256 public constant JURY_SIZE = 5;
-    /// @notice How long a jury has to vote once selected.
-    uint256 public constant VOTING_PERIOD = 3 days;
+    /// @notice Commit phase: jurors submit a sealed (hashed) vote.
+    uint256 public constant COMMIT_PERIOD = 2 days;
+    /// @notice Reveal phase: jurors open their sealed votes.
+    uint256 public constant REVEAL_PERIOD = 1 days;
     /// @notice Minimum votes for a decision to count (a majority of the jury).
     uint256 public constant QUORUM = 3;
 
     enum Status {
         None, // claim id does not exist
         Pending, // filed, waiting for a jury to be selected
-        Voting, // jury selected, votes being cast
+        Voting, // jury selected, votes being committed / revealed
         Approved, // jury approved the claim and the pool paid it
         Denied, // jury rejected the claim
-        Withdrawn // cancelled by the claimant before a decision
+        Withdrawn // cancelled by the claimant before a jury was seated
     }
 
     struct Claim {
@@ -53,8 +55,10 @@ contract Claims {
     /// @notice Jury state for one claim.
     struct Jury {
         uint64 seedBlock; // block whose hash picks the jurors (a block after filing)
-        uint64 votingEnds;
+        uint64 commitEnds;
+        uint64 revealEnds;
         uint32 round; // increments if a jury has to be re-drawn
+        uint8 commits; // sealed votes received this round
         uint8 approveVotes;
         uint8 denyVotes;
         uint8 faultVotes; // votes saying the claimant caused the accident
@@ -69,7 +73,8 @@ contract Claims {
 
     /// @notice One juror's vote on one claim.
     struct Ballot {
-        bool voted;
+        bytes32 commitment; // sealed vote: hash of (vote + secret salt), see `commitmentFor`
+        bool voted; // true once the vote has been revealed (only revealed votes count)
         bool approve;
         bool claimantAtFault;
     }
@@ -105,7 +110,8 @@ contract Claims {
 
     event ClaimWithdrawn(uint256 indexed claimId, address indexed claimant);
     event JurorRegistered(address indexed juror);
-    event JurySelected(uint256 indexed claimId, uint32 round, address[] jury, uint64 votingEnds);
+    event JurySelected(uint256 indexed claimId, uint32 round, address[] jury, uint64 commitEnds, uint64 revealEnds);
+    event VoteCommitted(uint256 indexed claimId, address indexed juror);
     event JurySeedExpired(uint256 indexed claimId, uint64 newSeedBlock);
     event StakeToppedUp(address indexed juror, uint256 amount);
     event JurorSlashed(uint256 indexed claimId, address indexed juror, uint256 amount);
@@ -136,7 +142,13 @@ contract Claims {
     error SeedNotReady();
     error NotEnoughJurors();
     error NotVoting();
-    error VotingClosed();
+    error CommitClosed();
+    error RevealNotOpen();
+    error RevealClosed();
+    error EmptyCommitment();
+    error AlreadyCommitted();
+    error NotCommitted();
+    error WrongReveal();
     error VotingStillOpen();
     error NotOnJury();
     error AlreadyVoted();
@@ -273,10 +285,11 @@ contract Claims {
             juryMembers[claimId][j.round].push(picked[i]);
             activeAssignments[picked[i]]++;
         }
-        j.votingEnds = SafeCast.toUint64(block.timestamp + VOTING_PERIOD);
+        j.commitEnds = SafeCast.toUint64(block.timestamp + COMMIT_PERIOD);
+        j.revealEnds = SafeCast.toUint64(block.timestamp + COMMIT_PERIOD + REVEAL_PERIOD);
         c.status = Status.Voting;
 
-        emit JurySelected(claimId, j.round, picked, j.votingEnds);
+        emit JurySelected(claimId, j.round, picked, j.commitEnds, j.revealEnds);
     }
 
     /// @dev Partial Fisher-Yates shuffle over a copy of the juror list: each draw picks a
@@ -309,18 +322,43 @@ contract Claims {
     // Voting
     // ------------------------------------------------------------------
 
-    /// @notice Cast your vote as a juror on this claim.
+    /// @notice Step 1 of voting: submit your vote *sealed*, as a hash. Nobody (including other
+    ///         jurors) can tell how you voted, so there is nothing to copy and no way for a
+    ///         briber to check you kept your side of the deal.
+    /// @param commitment `commitmentFor(claimId, round, you, approve, claimantAtFault, salt)`,
+    ///        computed off-chain. Keep `salt` (a random secret) safe: you need it to reveal.
+    function commitVote(uint256 claimId, bytes32 commitment) external {
+        if (claims[claimId].status != Status.Voting) revert NotVoting();
+        Jury storage j = juries[claimId];
+        if (block.timestamp >= j.commitEnds) revert CommitClosed();
+        if (!_isOnJury(claimId, j.round, msg.sender)) revert NotOnJury();
+        if (commitment == bytes32(0)) revert EmptyCommitment();
+        Ballot storage b = ballots[claimId][j.round][msg.sender];
+        if (b.commitment != bytes32(0)) revert AlreadyCommitted();
+
+        b.commitment = commitment;
+        j.commits++;
+        emit VoteCommitted(claimId, msg.sender);
+    }
+
+    /// @notice Step 2 of voting: open your sealed vote. Allowed once the commit phase is over,
+    ///         or as soon as every juror has committed (nothing left to hide from).
     /// @param approve True if the claim is genuine and should be paid.
     /// @param claimantAtFault True if the claimant caused the accident. Asked separately from
     ///        `approve`: an at-fault driver can still have a genuine claim, but fault lowers
-    ///        their safety score (stage 5).
-    function vote(uint256 claimId, bool approve, bool claimantAtFault) external {
+    ///        their safety score.
+    /// @param salt The secret used when committing.
+    function revealVote(uint256 claimId, bool approve, bool claimantAtFault, bytes32 salt) external {
         if (claims[claimId].status != Status.Voting) revert NotVoting();
         Jury storage j = juries[claimId];
-        if (block.timestamp >= j.votingEnds) revert VotingClosed();
-        if (!_isOnJury(claimId, j.round, msg.sender)) revert NotOnJury();
+        if (block.timestamp < j.commitEnds && j.commits < JURY_SIZE) revert RevealNotOpen();
+        if (block.timestamp >= j.revealEnds) revert RevealClosed();
         Ballot storage b = ballots[claimId][j.round][msg.sender];
+        if (b.commitment == bytes32(0)) revert NotCommitted();
         if (b.voted) revert AlreadyVoted();
+        if (commitmentFor(claimId, j.round, msg.sender, approve, claimantAtFault, salt) != b.commitment) {
+            revert WrongReveal();
+        }
 
         b.voted = true;
         b.approve = approve;
@@ -332,8 +370,22 @@ contract Claims {
         emit VoteCast(claimId, msg.sender, approve, claimantAtFault);
     }
 
+    /// @notice The sealed-vote hash. It includes the claim, round and juror, so a commitment
+    ///         can't be copied from another juror or reused on another claim.
+    function commitmentFor(
+        uint256 claimId,
+        uint32 round,
+        address juror,
+        bool approve,
+        bool claimantAtFault,
+        bytes32 salt
+    ) public pure returns (bytes32) {
+        return keccak256(abi.encode(claimId, round, juror, approve, claimantAtFault, salt));
+    }
+
     /// @notice Close voting and record the verdict. Anyone can call it once every juror has
-    ///         voted, or once the voting period is over.
+    ///         revealed, or once the reveal phase is over. Committed-but-unrevealed votes don't
+    ///         count (and are slashed like no-shows).
     /// @dev If fewer than QUORUM jurors voted, the claim goes back to Pending for a new jury.
     ///      Majority of votes cast decides. A tie (possible only if a juror didn't vote) is a
     ///      denial: the claimant has to convince a majority.
@@ -342,7 +394,7 @@ contract Claims {
         if (c.status != Status.Voting) revert NotVoting();
         Jury storage j = juries[claimId];
         uint256 votesCast = uint256(j.approveVotes) + j.denyVotes;
-        if (votesCast < JURY_SIZE && block.timestamp < j.votingEnds) revert VotingStillOpen();
+        if (votesCast < JURY_SIZE && block.timestamp < j.revealEnds) revert VotingStillOpen();
 
         _releaseJury(claimId, j.round);
 
@@ -354,7 +406,9 @@ contract Claims {
             j.approveVotes = 0;
             j.denyVotes = 0;
             j.faultVotes = 0;
-            j.votingEnds = 0;
+            j.commitEnds = 0;
+            j.revealEnds = 0;
+            j.commits = 0;
             j.seedBlock = SafeCast.toUint64(block.number);
             c.status = Status.Pending;
             emit JuryRedrawn(claimId, j.round);
@@ -453,18 +507,17 @@ contract Claims {
         return false;
     }
 
-    /// @notice Abandon your own claim before it is decided. Releases the jury if one was seated.
-    /// @dev Withdrawing is final for that accident: afterwards you can only claim for accidents
-    ///      that happen later. Otherwise a claimant could watch the (public) jury draw or early
-    ///      votes, withdraw, refile the same accident and re-roll the jury until it's friendly.
+    /// @notice Abandon your own claim before a jury is seated.
+    /// @dev Two rules stop withdrawals being used to game the jury:
+    ///      1. Only while Pending. Once jurors start revealing, a claimant could see the votes
+    ///         going against them and withdraw to dodge the denied-claim safety penalty.
+    ///      2. Final for that accident: afterwards you can only claim for later accidents.
+    ///         Otherwise a claimant could see the (public) jury draw, withdraw, refile the same
+    ///         accident and re-roll the jury until it's friendly.
     function withdrawClaim(uint256 claimId) external {
         Claim storage c = claims[claimId];
         if (c.claimant != msg.sender) revert NotClaimant();
-        if (c.status == Status.Voting) {
-            _releaseJury(claimId, juries[claimId].round);
-        } else if (c.status != Status.Pending) {
-            revert NotPending();
-        }
+        if (c.status != Status.Pending) revert NotPending();
 
         c.status = Status.Withdrawn;
         delete openClaimOf[msg.sender];
@@ -476,10 +529,10 @@ contract Claims {
     function getJury(uint256 claimId)
         external
         view
-        returns (address[] memory members, uint64 seedBlock, uint64 votingEnds, uint32 round)
+        returns (address[] memory members, uint64 seedBlock, uint64 commitEnds, uint64 revealEnds, uint32 round)
     {
         Jury storage j = juries[claimId];
-        return (juryMembers[claimId][j.round], j.seedBlock, j.votingEnds, j.round);
+        return (juryMembers[claimId][j.round], j.seedBlock, j.commitEnds, j.revealEnds, j.round);
     }
 
     function getTally(uint256 claimId) external view returns (uint8 approveVotes, uint8 denyVotes, uint8 faultVotes) {
