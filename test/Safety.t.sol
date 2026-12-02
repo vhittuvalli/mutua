@@ -53,7 +53,7 @@ contract SafetyTest is Test {
         assertEq(pool.currentEpoch(), 0);
         assertEq(pool.premiumsIn(0, alice), PREMIUM);
         assertEq(pool.epochPremiums(0), 3 * PREMIUM);
-        assertEq(pool.totalWeight(0), 3 * PREMIUM * 10_000);
+        assertEq(pool.totalWeight(0), 3 * PREMIUM * 10_000 * 10_000);
 
         vm.warp(vm.getBlockTimestamp() + 360 days);
         assertEq(pool.currentEpoch(), 1);
@@ -197,16 +197,27 @@ contract SafetyTest is Test {
         _outcome(carol, true, true, CAR_VALUE); // 30%
         _endYear();
 
-        // Weights 100 : 90 : 30 (same premiums), pot $150.
+        // Scores 100% : 90% : 30% -> squared weights 100 : 81 : 9 (same premiums), pot $150.
         uint256 a = _claim(alice);
         uint256 b = _claim(bob);
         uint256 c = _claim(carol);
-        assertEq(a, uint256(150e6) * 100 / 220);
-        assertEq(b, uint256(150e6) * 90 / 220);
-        assertEq(c, uint256(150e6) * 30 / 220);
+        assertEq(a, uint256(150e6) * 100 / 190);
+        assertEq(b, uint256(150e6) * 81 / 190);
+        assertEq(c, uint256(150e6) * 9 / 190);
         assertGt(a, b);
         assertGt(b, c);
         assertLe(a + b + c, 150e6); // rounding never pays out more than the pot
+    }
+
+    /// Squared weighting: a 50% driver gets a quarter of a perfect driver's share, not half.
+    function test_HalfScoreGetsQuarterShare() public {
+        _outcome(carol, false, false, 0); // denied claim: 50%
+        _endYear();
+        uint256 a = _claim(alice);
+        uint256 c = _claim(carol);
+        assertEq(a, uint256(150e6) * 4 / 9); // weights 1 : 1 : 0.25
+        assertEq(c, uint256(150e6) * 1 / 9);
+        assertApproxEqAbs(a, 4 * c, 4); // up to rounding
     }
 
     function test_PayingMorePremiumGetsMore() public {
@@ -303,6 +314,11 @@ contract SafetyTest is Test {
     }
 
     /// Whatever happens during the year, total refunds never exceed the pot.
+    function _claimIfOwed(address who) internal returns (uint256) {
+        if (pool.refundPot(0) * pool.refundWeight(0, who) / pool.totalWeight(0) == 0) return 0;
+        return _claim(who);
+    }
+
     function testFuzz_RefundsNeverExceedPot(uint16 bobPenalty, uint256 carolPaid, uint8 aliceMonths) public {
         bobPenalty = uint16(bound(bobPenalty, 1, 9_999));
         carolPaid = bound(carolPaid, 0, CAR_VALUE);
@@ -315,8 +331,9 @@ contract SafetyTest is Test {
         _outcome(carol, true, true, carolPaid);
         _endYear();
 
-        uint256 total = _claim(alice) + _claim(bob);
-        if (pool.refundWeight(0, carol) > 0) total += _claim(carol);
+        // A nearly-zero score can be owed less than 1 unit (squared weights shrink fast); such a
+        // member has nothing to claim, and their dust stays in the pot.
+        uint256 total = _claimIfOwed(alice) + _claimIfOwed(bob) + _claimIfOwed(carol);
         assertLe(total, pool.refundPot(0));
         assertLe(pool.refundPot(0) - total, 3); // at most 1 unit of rounding dust per member
     }

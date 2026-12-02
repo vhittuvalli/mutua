@@ -90,7 +90,7 @@ contract Pool is Ownable {
     mapping(uint256 => mapping(address => uint256)) public penaltyOf;
     mapping(uint256 => uint256) public epochPremiums;
     mapping(uint256 => uint256) public epochPayouts;
-    /// @notice epoch => sum over members of (premiums paid x safety score). Each member's share
+    /// @notice epoch => sum over members of (premiums paid x safety score²). Each member's share
     ///         of that year's refund is their own weight divided by this. Kept up to date on
     ///         every payment and penalty, so refunds never need to loop over all members.
     mapping(uint256 => uint256) public totalWeight;
@@ -350,7 +350,7 @@ contract Pool is Ownable {
     }
 
     /// @notice Collect your refund for a finalized year:
-    ///         pot x (your premiums x your safety score) / (everyone's premiums x scores).
+    ///         pot x (your premiums x your score²) / (everyone's premiums x score²).
     ///         Works even if you have since left the pool: you paid in that year.
     function claimRefund(uint256 epoch) external returns (uint256 amount) {
         if (!epochFinalized[epoch]) revert NotFinalized();
@@ -429,9 +429,14 @@ contract Pool is Ownable {
     }
 
     /// @notice How much of that epoch's refund pot this member is entitled to, relative to
-    ///         `totalWeight`: premiums paid that year x safety score.
+    ///         `totalWeight`: premiums paid that year x safety score².
+    /// @dev Squared, so safety counts for more: a 90% driver gets 81% of a perfect driver's
+    ///      share per dollar, a 50% driver 25%. The simulation (experiment 2) found this widens
+    ///      the safe-vs-risky refund gap from 1.4x (linear) to 1.8x, without the all-or-nothing
+    ///      cliff of a threshold that tempts drivers near the cutoff to skip claims.
     function refundWeight(uint256 epoch, address member) public view returns (uint256) {
-        return premiumsIn[epoch][member] * safetyScore(epoch, member);
+        uint256 score = safetyScore(epoch, member);
+        return premiumsIn[epoch][member] * score * score;
     }
 
     /// @notice Money available for claims: the balance minus uncollected refunds.
@@ -477,7 +482,8 @@ contract Pool is Ownable {
             uint256 epoch = epochAt(start + k * PERIOD);
             premiumsIn[epoch][msg.sender] += perMonth;
             epochPremiums[epoch] += perMonth;
-            totalWeight[epoch] += perMonth * safetyScore(epoch, msg.sender);
+            uint256 score = safetyScore(epoch, msg.sender);
+            totalWeight[epoch] += perMonth * score * score;
         }
 
         emit PremiumPaid(msg.sender, months, amount, m.paidUntil);
@@ -492,7 +498,9 @@ contract Pool is Ownable {
         uint256 oldPenalty = penaltyOf[epoch][member];
         uint256 newPenalty = oldPenalty + points > MAX_SCORE ? MAX_SCORE : oldPenalty + points;
         penaltyOf[epoch][member] = newPenalty;
-        totalWeight[epoch] -= premiumsIn[epoch][member] * (newPenalty - oldPenalty);
+        uint256 oldScore = MAX_SCORE - oldPenalty;
+        uint256 newScore = MAX_SCORE - newPenalty;
+        totalWeight[epoch] -= premiumsIn[epoch][member] * (oldScore * oldScore - newScore * newScore);
         emit SafetyPenalty(epoch, member, newPenalty - oldPenalty, MAX_SCORE - newPenalty);
     }
 }
