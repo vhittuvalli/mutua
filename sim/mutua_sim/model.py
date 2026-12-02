@@ -13,6 +13,8 @@ import numpy as np
 
 from .rules import (
     Params,
+    bond_to_jurors,
+    claimant_bond,
     claim_payout,
     claim_penalty,
     prorata_payouts,
@@ -67,6 +69,7 @@ class Results:
     refunds_received: np.ndarray
     payouts_received: np.ndarray
     juror_earnings: np.ndarray
+    bonds_lost: np.ndarray  # claimant bonds forfeited on denied claims
     yearly: dict[str, np.ndarray] = field(default_factory=dict)  # name -> array[years]
     # One entry per genuine accident: share of the damage actually paid (0 if the victim
     # decided not to file, or the claim was wrongly denied), and whether it happened in a
@@ -121,11 +124,12 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
     refunds_received = np.zeros(n)
     payouts_received = np.zeros(n)
     juror_earnings = np.zeros(n)
+    bonds_lost = np.zeros(n)
 
     yearly_keys = [
         "premiums", "payouts", "juror_rewards", "refund_pot", "end_balance",
         "claims_filed", "claims_suppressed", "suppressed_value", "fake_filed", "fake_approved",
-        "genuine_denied", "shortfall", "catastrophe",
+        "genuine_denied", "shortfall", "catastrophe", "bonds_to_jurors", "bonds_to_pool",
     ]  # fmt: skip
     yearly = {k: np.zeros(w.years) for k in yearly_keys}
     paid_fraction: list[float] = []
@@ -237,7 +241,16 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                         filed.append(True)
                     score[i] = max(0.0, score[i] - claim_penalty(False, at_fault_verdict, 0.0, car_value[i], p))
 
-                gains = juror_settlement(votes, approved, p)
+                # Denied: the claimant's bond is split between the deny-voters and the pool.
+                bonus = 0.0
+                if not approved:
+                    bond = claimant_bond(amount, p)
+                    bonus = bond_to_jurors(amount, p)
+                    bonds_lost[i] += bond
+                    balance += bond - bonus
+                    y["bonds_to_jurors"] += bonus
+                    y["bonds_to_pool"] += bond - bonus
+                gains = juror_settlement(votes, approved, p, bonus)
                 rewards = sum(p.juror_reward for g in gains if g > 0)
                 balance -= rewards
                 y["juror_rewards"] += rewards
@@ -276,6 +289,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         refunds_received=refunds_received,
         payouts_received=payouts_received,
         juror_earnings=juror_earnings,
+        bonds_lost=bonds_lost,
         yearly=yearly,
         claim_paid_fraction=np.array(paid_fraction),
         claim_in_catastrophe=np.array(in_catastrophe, dtype=bool),

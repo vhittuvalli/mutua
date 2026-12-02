@@ -44,9 +44,9 @@ class Params:
     size_penalty_at_fault: float = 0.40
     penalty_denied: float = 0.50
 
-    # Refund weighting. "linear" is what the contract does; the others are alternatives the
-    # simulation compares (see experiments/refund_formulas.py).
-    refund_formula: str = "linear"
+    # Refund weighting. "squared" is what the contract does (Pool.refundWeight, stage 7b); the
+    # others are alternatives the simulation compares (see experiments/refund_formulas.py).
+    refund_formula: str = "squared"
     threshold: float = 0.7  # for refund_formula="threshold"
 
     # Jury (Claims.JURY_SIZE, QUORUM, JUROR_STAKE, SLASH_AMOUNT, JUROR_REWARD)
@@ -55,6 +55,12 @@ class Params:
     juror_stake: float = 50.0
     slash_amount: float = 10.0
     juror_reward: float = 5.0
+
+    # Claimant bond (Claims.BOND_BPS, MAX_BOND, BOND_TO_JURORS_BPS): posted when filing,
+    # returned on approval; on denial split between the deny-voters and the pool.
+    bond_share: float = 0.10
+    bond_cap: float = 500.0
+    bond_to_jurors: float = 0.5
 
     def with_(self, **changes) -> "Params":
         return replace(self, **changes)
@@ -130,9 +136,9 @@ def score_weight(scores: np.ndarray, p: Params, claim_free: np.ndarray | None = 
     """How a safety score turns into refund weight (per dollar of premium). `claim_free` (who
     filed no claim this year) is only used by the "no_claims" formula."""
     scores = np.asarray(scores, dtype=float)
-    if p.refund_formula == "linear":  # what the contract does
+    if p.refund_formula == "linear":  # the contract before stage 7b
         return scores
-    if p.refund_formula == "squared":  # rewards safety more strongly
+    if p.refund_formula == "squared":  # what the contract does: rewards safety more strongly
         return scores**2
     if p.refund_formula == "threshold":  # all-or-nothing above a cutoff
         return (scores >= p.threshold).astype(float)
@@ -166,11 +172,22 @@ def jury_verdict(approve_votes: int, deny_votes: int, p: Params) -> str:
     return "approved" if approve_votes > deny_votes else "denied"
 
 
-def juror_settlement(votes: list[bool | None], approved: bool, p: Params) -> list[float]:
+def claimant_bond(amount: float, p: Params) -> float:
+    """Claims.bondFor: share of the claim, capped."""
+    return min(amount * p.bond_share, p.bond_cap)
+
+
+def bond_to_jurors(amount: float, p: Params) -> float:
+    """On a denial, the part of the claimant's bond split among the deny-voters (rest: pool)."""
+    return claimant_bond(amount, p) * p.bond_to_jurors
+
+
+def juror_settlement(votes: list[bool | None], approved: bool, p: Params, bonus: float = 0.0) -> list[float]:
     """Claims._settleJurors for a decided claim: each juror's net gain in dollars.
-    votes[i] is True (approve), False (deny) or None (didn't vote/reveal)."""
+    votes[i] is True (approve), False (deny) or None (didn't vote/reveal). `bonus` is extra
+    money split among the winners (the deny-voters' half of a forfeited bond)."""
     losers = [v is None or v != approved for v in votes]
     slashed = p.slash_amount * sum(losers)
     winners = len(votes) - sum(losers)
-    share = slashed / winners if winners else 0.0
+    share = (slashed + bonus) / winners if winners else 0.0
     return [-p.slash_amount if lost else p.juror_reward + share for lost in losers]

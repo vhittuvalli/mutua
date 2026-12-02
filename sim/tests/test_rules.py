@@ -7,6 +7,8 @@ import pytest
 from mutua_sim.rules import (
     Params,
     apply_penalty,
+    bond_to_jurors,
+    claimant_bond,
     claim_payout,
     claim_penalty,
     history_multiplier,
@@ -19,6 +21,7 @@ from mutua_sim.rules import (
 )
 
 P = Params()
+LINEAR = P.with_(refund_formula="linear")  # the stage 3-7 formula, used in the worked examples
 
 
 # --- pricing: Pool.t.sol test_PremiumGrowsWithCarValue / test_BadYearCostsMore -----------
@@ -81,14 +84,19 @@ def test_worked_example_refunds():
     """Alice, Bob, Carol, Dan from the design discussion: pot $1,325."""
     premiums = np.array([1_200, 1_200, 1_200, 600])
     scores = np.array([1.0, 0.895, 0.66, 0.85])
-    r = refunds(1_325, premiums, scores, P)
+    r = refunds(1_325, premiums, scores, LINEAR)
     assert r == pytest.approx([444.63, 397.94, 293.46, 188.97], abs=0.01)
     assert r.sum() == pytest.approx(1_325)
 
 
-def test_safer_driver_gets_more():  # test_SaferDriverGetsMore
+def test_safer_driver_gets_more():  # test_SaferDriverGetsMore (squared: 100 : 81 : 9)
     r = refunds(150, np.array([100, 100, 100]), np.array([1.0, 0.9, 0.3]), P)
-    assert r == pytest.approx([150 * 100 / 220, 150 * 90 / 220, 150 * 30 / 220])
+    assert r == pytest.approx([150 * 100 / 190, 150 * 81 / 190, 150 * 9 / 190])
+
+
+def test_half_score_gets_quarter_share():  # test_HalfScoreGetsQuarterShare
+    r = refunds(150, np.array([100, 100, 100]), np.array([1.0, 1.0, 0.5]), P)
+    assert r == pytest.approx([150 * 4 / 9, 150 * 4 / 9, 150 / 9])
 
 
 def test_alternative_formulas():
@@ -116,6 +124,19 @@ def test_settlement_minority_slashed():  # test_MinorityIsSlashedAndMajoritySpli
     gains = juror_settlement([True, True, True, False, False], True, P)
     assert gains[:3] == pytest.approx([5 + 20 / 3] * 3)
     assert gains[3:] == [-10, -10]
+
+
+def test_bond_matches_contract():  # test_BondIsTenPercentCappedAt500
+    assert claimant_bond(2_500, P) == 250
+    assert claimant_bond(5_000, P) == 500
+    assert claimant_bond(18_000, P) == 500
+    assert bond_to_jurors(2_500, P) == 125
+
+
+def test_settlement_bond_to_deny_voters():  # test_DeniedClaimBondGoesToDenyVotersAndPool
+    gains = juror_settlement([False, False, False, False, True], False, P, bonus=bond_to_jurors(2_500, P))
+    assert gains[:4] == pytest.approx([5 + 33.75] * 4)
+    assert gains[4] == -10
 
 
 def test_settlement_no_show():  # test_NoShowIsSlashed
