@@ -13,6 +13,7 @@ from mutua_sim.rules import (
     juror_settlement,
     jury_verdict,
     monthly_premium,
+    prorata_payouts,
     refund_pot,
     refunds,
 )
@@ -123,19 +124,30 @@ def test_settlement_no_show():  # test_NoShowIsSlashed
     assert gains[4] == -10
 
 
-# --- proposed pro-rata payouts ---------------------------------------------------------
+# --- batch payouts: Pool.t.sol test_Quote* / Payouts.t.sol ------------------------------
 
 
-def test_prorata_pays_everyone_the_same_share():
-    from mutua_sim.rules import prorata_payouts
+def test_default_is_the_contract():
+    assert P.payout_mode == "prorata"
+    assert P.batch_budget_share == 1.0
 
-    p = P.with_(payout_mode="prorata", monthly_budget_share=0.5)
+
+def test_prorata_pays_everyone_the_same_share():  # test_QuoteSplitsPoolProRataWhenOverBudget
+    paid = prorata_payouts(np.array([1_000.0] * 10), 6_000, P)
+    assert paid == pytest.approx([600.0] * 10)  # everyone 60%
+
+
+def test_prorata_with_smaller_budget():
+    p = P.with_(batch_budget_share=0.5)
     paid = prorata_payouts(np.array([5_000.0] * 100), 300_000, p)  # $500k claimed, $150k budget
     assert paid == pytest.approx([1_500.0] * 100)  # everyone 30%
 
 
-def test_prorata_pays_in_full_under_budget():
-    from mutua_sim.rules import prorata_payouts
+def test_prorata_pays_in_full_under_budget():  # test_QuotePaysInFullUnderCap
+    paid = prorata_payouts(np.array([2_000.0, 500.0, 0.0]), 10_000, P)
+    assert paid == pytest.approx([2_000.0, 500.0, 0.0])
 
-    paid = prorata_payouts(np.array([1_000.0, 2_000.0]), 100_000, P)
-    assert paid == pytest.approx([1_000.0, 2_000.0])
+
+def test_prorata_caps_each_claim_first():  # test_QuoteCapsEachClaimAtQuarterOfPool
+    paid = prorata_payouts(np.array([8_000.0, 1_000.0]), 10_000, P)
+    assert paid == pytest.approx([2_500.0, 1_000.0])

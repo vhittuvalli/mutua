@@ -64,8 +64,8 @@ def test_types_exist():
 
 def test_prorata_never_leaves_a_hail_claimant_with_nothing():
     w = World(n_drivers=1_000, years=5, catastrophe_prob=1.0, seed=2)
-    seq = simulate(Params(), w)
-    pro = simulate(Params(payout_mode="prorata", monthly_budget_share=1.0), w)
+    seq = simulate(Params(payout_mode="sequential"), w)
+    pro = simulate(Params(), w)
     seq_hail = seq.claim_paid_fraction[seq.claim_in_catastrophe]
     pro_hail = pro.claim_paid_fraction[pro.claim_in_catastrophe]
     assert np.mean(seq_hail < 0.01) > 0.2  # many victims get nothing
@@ -73,11 +73,10 @@ def test_prorata_never_leaves_a_hail_claimant_with_nothing():
     assert np.percentile(pro_hail, 5) > 0.05
 
 
-def test_sequential_mode_matches_contract_order():
-    """Default mode is the deployed contract: each claim capped at 25% of what's left."""
-    r = simulate(Params(), World(n_drivers=300, years=3))
-    assert Params().payout_mode == "sequential"
-    assert (r.claim_paid_fraction <= 1.0 + 1e-9).all()
+def test_claims_never_paid_more_than_asked():
+    for mode in ["prorata", "sequential"]:
+        r = simulate(Params(payout_mode=mode), World(n_drivers=300, years=3))
+        assert (r.claim_paid_fraction <= 1.0 + 1e-9).all()
 
 
 def test_every_genuine_accident_is_recorded():

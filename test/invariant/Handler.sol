@@ -21,6 +21,7 @@ contract Handler is Test {
     uint256 public juriesSeated;
     uint256 public refundsPaid;
     uint256 public epochsFinalized;
+    uint256 public batchesSettled;
 
     constructor(MockUSDC _usdc, Pool _pool, Claims _claims, address[] memory _actors) {
         usdc = _usdc;
@@ -70,6 +71,9 @@ contract Handler is Test {
         uint256 count = claims.claimCount();
         if (count == 0) return;
         uint256 id = bound(claimSeed, 1, count);
+        // Seat a jury first if needed. Otherwise random time jumps usually close the commit
+        // window between seating and voting, and the fuzzer would almost never approve a claim.
+        if (claims.getClaim(id).status == Claims.Status.Pending) this.selectJury(id, keccak256(abi.encode(id)));
         if (claims.getClaim(id).status != Claims.Status.Voting) return;
         voters = bound(voters, 0, 5);
 
@@ -91,6 +95,18 @@ contract Handler is Test {
         if (voters < 5 && vm.getBlockTimestamp() < revealEnds) vm.warp(revealEnds);
         claims.resolve(id);
         resolvedClaims++;
+    }
+
+    /// Settle the batch of a random approved-but-unpaid claim (waiting for its week to end).
+    function settleBatch(uint256 claimSeed) external {
+        uint256 count = claims.claimCount();
+        if (count == 0) return;
+        Claims.Claim memory c = claims.getClaim(bound(claimSeed, 1, count));
+        if (c.status != Claims.Status.Approved) return;
+        uint256 ends = claims.batchEnds(c.payoutBatch);
+        if (vm.getBlockTimestamp() < ends) vm.warp(ends);
+        claims.settleBatch(c.payoutBatch);
+        batchesSettled++;
     }
 
     function withdrawClaim(uint256 actorSeed) external {

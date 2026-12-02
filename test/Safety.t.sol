@@ -250,9 +250,12 @@ contract SafetyTest is Test {
     function test_ReservedRefundsAreProtectedFromClaims() public {
         _endYear(); // $150 reserved out of $300
         assertEq(pool.availableBalance(), 150e6);
+        uint256[] memory req = new uint256[](1);
+        req[0] = 1_000e6;
+        assertEq(pool.quoteBatch(req)[0], 150e6 / 4); // cap is 25% of the *available* $150
         vm.prank(claimsAddr);
-        uint256 paid = pool.payClaim(bob, 1_000e6);
-        assertEq(paid, 150e6 / 4); // cap is 25% of the *available* $150
+        vm.expectRevert(Pool.InsufficientFunds.selector);
+        pool.payClaim(bob, 150e6 + 1); // can't touch the reserved refunds
         // Everyone can still collect in full.
         assertEq(_claim(alice), 50e6);
         assertEq(_claim(bob), 50e6);

@@ -64,7 +64,11 @@ def main():
         + ["safe vs risky", "accidents not claimed", "unclaimed damage / yr", "avg damage paid"],  # fmt: skip
         rows,
         notes=f"{SEEDS} runs x 10 years x 1,000 drivers each. Drivers skip a genuine claim when the "
-        "lost refund plus next year's premium increase exceeds the payout.",
+        "lost refund plus next year's premium increase exceeds the payout. Caveat: the smallest "
+        "accident in the model is 2% of the car's value (~$400), which always beats the ~$25 a claim "
+        "costs in refund and premium. Under the old first-come-first-served payouts drivers skipped "
+        "claims (2.5%) only because a hailstorm had drained the pool; with pro-rata batches nobody "
+        "does. So this column does not yet test whether a formula discourages small claims.",
     )
 
 

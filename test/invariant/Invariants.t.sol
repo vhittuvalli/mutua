@@ -98,6 +98,16 @@ contract InvariantsTest is Test {
         }
     }
 
+    /// A claim is never paid more than it asked for, and only a settled batch pays anything.
+    function invariant_ClaimsPaidAtMostTheirRequest() public view {
+        for (uint256 id = 1; id <= claims.claimCount(); id++) {
+            Claims.Claim memory c = claims.getClaim(id);
+            assertLe(c.paidAmount, c.amount);
+            if (c.status == Claims.Status.Paid) assertTrue(claims.batchSettled(c.payoutBatch));
+            else assertEq(c.paidAmount, 0);
+        }
+    }
+
     /// Runs after each random sequence: shows how far the sequence got, so we can tell the
     /// fuzzer reached the interesting states (claims decided, refunds paid) rather than
     /// bouncing off reverts.
@@ -108,6 +118,7 @@ contract InvariantsTest is Test {
             handler.juriesSeated(),
             handler.resolvedClaims()
         );
+        console.log("payout batches settled %s", handler.batchesSettled());
         console.log("epochs finalized %s, refunds paid %s", handler.epochsFinalized(), handler.refundsPaid());
     }
 }

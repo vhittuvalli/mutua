@@ -182,8 +182,8 @@ contract AttacksTest is Test {
     // Draining the pool
     // ------------------------------------------------------------------
 
-    /// Even if a run of maximum-size claims is approved, each one can take at most 25% of what
-    /// is left, so the pool shrinks geometrically instead of emptying.
+    /// Even if a run of maximum-size claims is approved (one per week), each one can take at most
+    /// 25% of what is left, so the pool shrinks geometrically instead of emptying.
     function test_Attack_RunOfMaxClaimsCantEmptyPool() public {
         usdc.mint(address(pool), 100_000e6); // a well-funded pool
         _registerJurors(honest);
@@ -195,8 +195,12 @@ contract AttacksTest is Test {
             address[] memory jury = _seatJury(id, keccak256(abi.encode("drain", c)));
             _voteAll(id, jury, true);
             claims.resolve(id);
+            uint256 batch = claims.getClaim(id).payoutBatch;
+            vm.warp(claims.batchEnds(batch));
+            claims.settleBatch(batch);
 
             uint256 paid = claims.getClaim(id).paidAmount;
+            assertGt(paid, 0);
             assertLe(paid, before / 4, "one claim took more than 25%");
         }
         // 4 max claims in a row still leave at least 0.75^4 = ~31% of the pool.

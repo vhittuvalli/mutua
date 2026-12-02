@@ -8,8 +8,8 @@ import {Pool} from "./Pool.sol";
 
 /// @title Mutua Claims
 /// @notice Members file claims here after an accident. A claim records when the accident
-///         happened, how much is requested, and an IPFS link to the evidence. Claims start
-///         as Pending; stage 4 adds the member vote that approves or denies them.
+///         happened, how much is requested, and an IPFS link to the evidence. A randomly drawn
+///         jury of staked members votes on it, and approved claims are paid in weekly batches.
 contract Claims {
     using SafeERC20 for IERC20;
 
@@ -30,14 +30,18 @@ contract Claims {
     uint256 public constant REVEAL_PERIOD = 1 days;
     /// @notice Minimum votes for a decision to count (a majority of the jury).
     uint256 public constant QUORUM = 3;
+    /// @notice Approved claims are paid in weekly batches. Everyone approved in the same week
+    ///         shares the pool fairly (see `Pool.quoteBatch`), instead of first-come-first-served.
+    uint256 public constant PAYOUT_BATCH = 7 days;
 
     enum Status {
         None, // claim id does not exist
         Pending, // filed, waiting for a jury to be selected
         Voting, // jury selected, votes being committed / revealed
-        Approved, // jury approved the claim and the pool paid it
+        Approved, // jury approved the claim; waiting for its weekly payout batch
         Denied, // jury rejected the claim
-        Withdrawn // cancelled by the claimant before a jury was seated
+        Withdrawn, // cancelled by the claimant before a jury was seated
+        Paid // approved and paid (possibly less than requested, see `paidAmount`)
     }
 
     struct Claim {
@@ -50,6 +54,7 @@ contract Claims {
         Status status;
         bool claimantAtFault; // jury's verdict on fault; feeds the safety score
         uint256 paidAmount; // what the pool actually paid (may be capped below `amount`)
+        uint256 payoutBatch; // the week whose batch pays this claim (set when approved)
     }
 
     /// @notice Jury state for one claim.
@@ -81,6 +86,8 @@ contract Claims {
 
     Pool public immutable pool;
     IERC20 public immutable stablecoin;
+    /// @notice Batch 0 starts when the pool started; batch k covers week k after that.
+    uint64 public immutable startTime;
 
     /// @notice Claim ids start at 1, so 0 can mean "no claim".
     uint256 public claimCount;
@@ -94,6 +101,10 @@ contract Claims {
     mapping(address => uint256) public openClaimOf;
     /// @notice When each member last withdrew a claim. New claims must be for later accidents.
     mapping(address => uint64) public lastWithdrawalAt;
+
+    /// @dev batch => approved claims waiting to be paid in it.
+    mapping(uint256 => uint256[]) private batchClaims;
+    mapping(uint256 => bool) public batchSettled;
 
     /// @notice Everyone currently staked as a juror (unordered).
     address[] private jurors;
@@ -122,6 +133,9 @@ contract Claims {
         uint256 indexed claimId, bool approved, bool claimantAtFault, uint8 approveVotes, uint8 denyVotes
     );
     event JurorUnregistered(address indexed juror);
+    event ClaimQueued(uint256 indexed claimId, uint256 indexed batch);
+    event ClaimPaid(uint256 indexed claimId, uint256 requested, uint256 paid);
+    event BatchSettled(uint256 indexed batch, uint256 claims, uint256 requested, uint256 paid);
 
     error ZeroAddress();
     error NotMember();
@@ -152,11 +166,15 @@ contract Claims {
     error VotingStillOpen();
     error NotOnJury();
     error AlreadyVoted();
+    error BatchStillOpen();
+    error BatchAlreadySettled();
+    error EmptyBatch();
 
     constructor(Pool _pool) {
         if (address(_pool) == address(0)) revert ZeroAddress();
         pool = _pool;
         stablecoin = _pool.stablecoin();
+        startTime = _pool.startTime();
     }
 
     // ------------------------------------------------------------------
@@ -247,7 +265,8 @@ contract Claims {
             evidenceCid: evidenceCid,
             status: Status.Pending,
             claimantAtFault: false,
-            paidAmount: 0
+            paidAmount: 0,
+            payoutBatch: 0
         });
         openClaimOf[msg.sender] = claimId;
         // Jurors are picked from the hash of a *later* block, which nobody knows yet.
@@ -424,12 +443,77 @@ contract Claims {
         emit ClaimResolved(claimId, approved, c.claimantAtFault, j.approveVotes, j.denyVotes);
         Settlement memory settlement = _settleJurors(claimId, j.round, true, approved);
 
-        // Interactions last: every record and log above is final before any money moves.
         if (approved) {
-            c.paidAmount = pool.payClaim(c.claimant, c.amount);
+            // Not paid yet: queued for this week's batch. The safety penalty depends on the
+            // amount paid, so it is recorded when the batch is settled.
+            uint256 batch = batchAt(block.timestamp);
+            c.payoutBatch = batch;
+            batchClaims[batch].push(claimId);
+            emit ClaimQueued(claimId, batch);
         }
-        pool.recordClaimOutcome(c.claimant, approved, c.claimantAtFault, c.paidAmount);
+
+        // Interactions last: every record and log above is final before any money moves.
+        if (!approved) pool.recordClaimOutcome(c.claimant, false, c.claimantAtFault, 0);
         _payJurors(settlement);
+    }
+
+    // ------------------------------------------------------------------
+    // Payouts
+    // ------------------------------------------------------------------
+
+    /// @notice Pay every claim approved during week `batch`. Anyone can call once the week is
+    ///         over. Each claim gets its share from `Pool.quoteBatch`: capped at 25% of the pool,
+    ///         and if the batch asks for more than the pool has, everyone gets the same percentage.
+    /// @dev Waiting for the week to end is what makes it fair: a claim resolved on Monday and one
+    ///      resolved on Friday of a hailstorm week are treated the same. Gas grows with the number
+    ///      of claims in the batch (~100k each); a very large pool would settle in chunks.
+    function settleBatch(uint256 batch) external {
+        if (block.timestamp < batchEnds(batch)) revert BatchStillOpen();
+        if (batchSettled[batch]) revert BatchAlreadySettled();
+        uint256[] storage ids = batchClaims[batch];
+        uint256 n = ids.length;
+        if (n == 0) revert EmptyBatch();
+        batchSettled[batch] = true;
+
+        uint256[] memory requested = new uint256[](n);
+        uint256 totalRequested = 0;
+        for (uint256 i; i < n; i++) {
+            requested[i] = claims[ids[i]].amount;
+            totalRequested += requested[i];
+        }
+        uint256[] memory paid = pool.quoteBatch(requested);
+
+        uint256 totalPaid = 0;
+        for (uint256 i; i < n; i++) {
+            Claim storage c = claims[ids[i]];
+            c.status = Status.Paid;
+            c.paidAmount = paid[i];
+            totalPaid += paid[i];
+            emit ClaimPaid(ids[i], requested[i], paid[i]);
+        }
+        emit BatchSettled(batch, n, totalRequested, totalPaid);
+
+        // Interactions last. `pool` is our own immutable contract.
+        for (uint256 i; i < n; i++) {
+            Claim storage c = claims[ids[i]];
+            if (paid[i] > 0) pool.payClaim(c.claimant, paid[i]);
+            pool.recordClaimOutcome(c.claimant, true, c.claimantAtFault, paid[i]);
+        }
+    }
+
+    /// @notice Which weekly payout batch timestamp `t` falls in.
+    function batchAt(uint256 t) public view returns (uint256) {
+        return (t - startTime) / PAYOUT_BATCH;
+    }
+
+    /// @notice When batch `batch` closes and can be settled.
+    function batchEnds(uint256 batch) public view returns (uint256) {
+        return startTime + (batch + 1) * PAYOUT_BATCH;
+    }
+
+    /// @notice The claims waiting in (or paid by) a batch.
+    function getBatch(uint256 batch) external view returns (uint256[] memory) {
+        return batchClaims[batch];
     }
 
     /// @dev Rewards and penalties for one jury round.
