@@ -41,6 +41,14 @@ contract Pool is Ownable {
     ///         stays in the pool as a reserve for bad years.
     uint256 public constant REFUND_SHARE_BPS = 5_000; // 50%
 
+    /// @notice Premium multiplier from last year's safety score. A perfect year earns a 10%
+    ///         discount; a score of 0 costs 50% more. Members with no last year pay 1.0x.
+    uint256 public constant HISTORY_MIN_BPS = 9_000; // 0.9x
+    uint256 public constant HISTORY_MAX_BPS = 15_000; // 1.5x
+    uint256 public constant NEUTRAL_BPS = 10_000; // 1.0x
+    /// @notice Upper bound on the value rate, so the owner can't price members out overnight.
+    uint256 public constant MAX_VALUE_RATE_BPS = 100; // 1% of car value per month
+
     struct Car {
         bytes32 vinHash; // keccak256 of the VIN, so the raw VIN is never public
         string make;
@@ -61,7 +69,12 @@ contract Pool is Ownable {
     }
 
     IERC20 public immutable stablecoin;
-    uint256 public monthlyPremium;
+    /// @notice Flat part of every member's monthly premium.
+    uint256 public basePremium;
+    /// @notice Monthly premium per unit of car value, in basis points (30 = 0.3% of the car's
+    ///         value per month). Pricing by value means inflating your car's value to make
+    ///         claims look "small" (and lose less safety score) costs you more premium.
+    uint256 public valueRateBps;
     uint256 public memberCount;
     /// @notice The Claims contract: the only address allowed to move money out of the pool.
     address public claimsContract;
@@ -97,7 +110,7 @@ contract Pool is Ownable {
     );
     event PremiumPaid(address indexed member, uint256 months, uint256 amount, uint64 paidUntil);
     event Left(address indexed member, bytes32 indexed vinHash);
-    event MonthlyPremiumUpdated(uint256 oldPremium, uint256 newPremium);
+    event PricingUpdated(uint256 basePremium, uint256 valueRateBps);
     event ClaimsContractSet(address claimsContract);
     event PaidOut(address indexed to, uint256 requested, uint256 paid);
     event DrivingOracleSet(address oracle);
@@ -107,6 +120,7 @@ contract Pool is Ownable {
 
     error ZeroAddress();
     error ZeroPremium();
+    error ValueRateTooHigh();
     error AlreadyMember();
     error InvalidCar();
     error CarAlreadyRegistered();
@@ -123,13 +137,11 @@ contract Pool is Ownable {
     error AlreadyClaimed();
     error NothingToRefund();
 
-    constructor(IERC20 _stablecoin, uint256 _monthlyPremium) Ownable(msg.sender) {
+    constructor(IERC20 _stablecoin, uint256 _basePremium, uint256 _valueRateBps) Ownable(msg.sender) {
         if (address(_stablecoin) == address(0)) revert ZeroAddress();
-        if (_monthlyPremium == 0) revert ZeroPremium();
         stablecoin = _stablecoin;
-        monthlyPremium = _monthlyPremium;
         startTime = SafeCast.toUint64(block.timestamp);
-        emit MonthlyPremiumUpdated(0, _monthlyPremium);
+        _setPricing(_basePremium, _valueRateBps);
     }
 
     // ------------------------------------------------------------------
@@ -137,7 +149,8 @@ contract Pool is Ownable {
     // ------------------------------------------------------------------
 
     /// @notice Join the pool with one car and pay the first month's premium.
-    /// @dev Caller must first `approve` this contract to spend `monthlyPremium`.
+    /// @dev Caller must first `approve` this contract to spend the first month's premium
+    ///      (see `quotePremium`).
     function join(bytes32 vinHash, string calldata make, string calldata model, uint16 year, uint256 value) external {
         if (members[msg.sender].active) revert AlreadyMember();
         if (vinHash == bytes32(0) || year == 0 || value == 0) revert InvalidCar();
@@ -214,13 +227,18 @@ contract Pool is Ownable {
         emit DrivingOracleSet(oracle);
     }
 
-    /// @notice Change the flat monthly premium. Applies to future payments only.
-    /// @dev Temporary: stage 7 replaces the flat premium with risk-based pricing.
-    function setMonthlyPremium(uint256 newPremium) external onlyOwner {
-        if (newPremium == 0) revert ZeroPremium();
-        uint256 oldPremium = monthlyPremium;
-        monthlyPremium = newPremium;
-        emit MonthlyPremiumUpdated(oldPremium, newPremium);
+    /// @notice Change the pricing rates. Applies to future payments only; prepaid coverage is
+    ///         capped at 12 months, so a change reaches everyone within a year.
+    function setPricing(uint256 _basePremium, uint256 _valueRateBps) external onlyOwner {
+        _setPricing(_basePremium, _valueRateBps);
+    }
+
+    function _setPricing(uint256 _basePremium, uint256 _valueRateBps) internal {
+        if (_basePremium == 0 && _valueRateBps == 0) revert ZeroPremium();
+        if (_valueRateBps > MAX_VALUE_RATE_BPS) revert ValueRateTooHigh();
+        basePremium = _basePremium;
+        valueRateBps = _valueRateBps;
+        emit PricingUpdated(_basePremium, _valueRateBps);
     }
 
     // ------------------------------------------------------------------
@@ -358,6 +376,28 @@ contract Pool is Ownable {
         return (t - startTime) / EPOCH_LENGTH;
     }
 
+    /// @notice Monthly premium for a car of `carValue` with a last-year multiplier of
+    ///         `historyBps`: (base + value x rate) x history.
+    function quotePremium(uint256 carValue, uint256 historyBps) public view returns (uint256) {
+        return (basePremium + carValue * valueRateBps / 10_000) * historyBps / NEUTRAL_BPS;
+    }
+
+    /// @notice What `member` pays per month right now, based on their car and last year.
+    function premiumFor(address member) public view returns (uint256) {
+        return quotePremium(members[member].car.value, historyMultiplierBps(member));
+    }
+
+    /// @notice Last year's safety score turned into a price multiplier, linearly from 0.9x
+    ///         (score 100%) to 1.5x (score 0%). 1.0x if the member wasn't insured last year.
+    /// @dev History is tied to the wallet. Someone with a bad year could start over with a new
+    ///      wallet; a real deployment would need identity (e.g. a verified driver's licence).
+    function historyMultiplierBps(address member) public view returns (uint256) {
+        uint256 epoch = currentEpoch();
+        if (epoch == 0 || premiumsIn[epoch - 1][member] == 0) return NEUTRAL_BPS;
+        uint256 lost = MAX_SCORE - safetyScore(epoch - 1, member);
+        return HISTORY_MIN_BPS + (HISTORY_MAX_BPS - HISTORY_MIN_BPS) * lost / MAX_SCORE;
+    }
+
     /// @notice A member's safety score for an epoch, from 0 to MAX_SCORE (100%).
     function safetyScore(uint256 epoch, address member) public view returns (uint256) {
         return MAX_SCORE - penaltyOf[epoch][member];
@@ -386,7 +426,9 @@ contract Pool is Ownable {
     /// @dev Extends coverage by `months` periods and pulls the premium from the caller.
     ///      If coverage already lapsed, the new period starts now (no back-dating).
     function _collectPremium(Member storage m, uint256 months) internal {
-        uint256 amount = monthlyPremium * months;
+        uint256 perMonth = premiumFor(msg.sender);
+        if (perMonth == 0) revert ZeroPremium(); // e.g. no base premium and a tiny car value
+        uint256 amount = perMonth * months;
         uint256 start;
         if (m.paidUntil > block.timestamp) {
             start = m.paidUntil; // still covered: stack on top of existing coverage
@@ -406,7 +448,6 @@ contract Pool is Ownable {
         // falls in, not the year it was paid. Otherwise someone could prepay 12 months on the
         // last day of a year and claim a share of that year's refund for coverage they mostly
         // get next year.
-        uint256 perMonth = monthlyPremium;
         for (uint256 k; k < months; k++) {
             uint256 epoch = epochAt(start + k * PERIOD);
             premiumsIn[epoch][msg.sender] += perMonth;

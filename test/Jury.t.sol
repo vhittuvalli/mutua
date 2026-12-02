@@ -24,7 +24,7 @@ contract JuryTest is Test {
     function setUp() public {
         vm.warp(1_767_225_600); // Jan 1 2026
         usdc = new MockUSDC();
-        pool = new Pool(IERC20(address(usdc)), PREMIUM);
+        pool = new Pool(IERC20(address(usdc)), PREMIUM, 0);
         claims = new Claims(pool);
         pool.setClaimsContract(address(claims));
 

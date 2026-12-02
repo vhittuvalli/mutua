@@ -24,7 +24,7 @@ contract SafetyTest is Test {
     function setUp() public {
         vm.warp(1_767_225_600);
         usdc = new MockUSDC();
-        pool = new Pool(IERC20(address(usdc)), PREMIUM);
+        pool = new Pool(IERC20(address(usdc)), PREMIUM, 0);
         pool.setClaimsContract(claimsAddr);
         pool.setDrivingOracle(oracle);
 
@@ -59,7 +59,7 @@ contract SafetyTest is Test {
         assertEq(pool.currentEpoch(), 1);
         vm.prank(alice);
         pool.payPremium(1);
-        assertEq(pool.premiumsIn(1, alice), PREMIUM);
+        assertEq(pool.premiumsIn(1, alice), PREMIUM * 9 / 10); // perfect year 0: 10% discount
         assertEq(pool.premiumsIn(0, alice), PREMIUM); // last year unchanged
     }
 
