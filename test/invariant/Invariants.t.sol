@@ -82,6 +82,17 @@ contract InvariantsTest is Test {
         }
     }
 
+    /// Money reserved for refunds is exactly what's still collectable: each finalized year's pot
+    /// minus what was collected, for years whose leftovers haven't been released.
+    function invariant_ReservedMatchesUncollectedRefunds() public view {
+        uint256 sum;
+        for (uint256 e; e <= pool.currentEpoch(); e++) {
+            if (pool.refundsReleased(e)) continue;
+            sum += pool.refundPot(e) - pool.refundsPaid(e);
+        }
+        assertEq(pool.reservedForRefunds(), sum);
+    }
+
     /// Refunds paid for a year never exceed that year's pot.
     function invariant_RefundsNeverExceedPot() public view {
         uint256 current = pool.currentEpoch();

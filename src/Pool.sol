@@ -41,6 +41,10 @@ contract Pool is Ownable {
     /// @notice Share of a year's surplus (premiums - payouts) returned to members. The rest
     ///         stays in the pool as a reserve for bad years.
     uint256 public constant REFUND_SHARE_BPS = 5_000; // 50%
+    /// @notice Refunds must be collected within this long after a year is finalized. Afterwards
+    ///         whatever is left goes back to the pool, so money isn't locked up forever by
+    ///         members who lost their wallet or forgot.
+    uint256 public constant REFUND_CLAIM_WINDOW = 90 days;
 
     /// @notice Premium multiplier from last year's safety score. A perfect year earns a 10%
     ///         discount; a score of 0 costs 50% more. Members with no last year pay 1.0x.
@@ -99,6 +103,12 @@ contract Pool is Ownable {
     /// @notice epoch => total money set aside for that year's refunds.
     mapping(uint256 => uint256) public refundPot;
     mapping(uint256 => mapping(address => bool)) public refundClaimed;
+    /// @notice epoch => when it was finalized (start of the refund claim window).
+    mapping(uint256 => uint64) public finalizedAt;
+    /// @notice epoch => refunds collected so far.
+    mapping(uint256 => uint256) public refundsPaid;
+    /// @notice epoch => true once uncollected refunds were returned to the pool.
+    mapping(uint256 => bool) public refundsReleased;
     /// @notice Refund money set aside but not yet collected. Claims can't touch it.
     uint256 public reservedForRefunds;
 
@@ -117,6 +127,7 @@ contract Pool is Ownable {
     event DrivingOracleSet(address oracle);
     event EpochFinalized(uint256 indexed epoch, uint256 surplus, uint256 refundPot);
     event RefundClaimed(uint256 indexed epoch, address indexed member, uint256 amount);
+    event UnclaimedRefundsReleased(uint256 indexed epoch, uint256 amount);
     event SafetyPenalty(uint256 indexed epoch, address indexed member, uint256 points, uint256 newScore);
 
     error ZeroAddress();
@@ -137,6 +148,9 @@ contract Pool is Ownable {
     error NotFinalized();
     error AlreadyClaimed();
     error NothingToRefund();
+    error RefundWindowClosed();
+    error RefundWindowOpen();
+    error AlreadyReleased();
     error InsufficientFunds();
 
     constructor(IERC20 _stablecoin, uint256 _basePremium, uint256 _valueRateBps) Ownable(msg.sender) {
@@ -335,6 +349,7 @@ contract Pool is Ownable {
         if (epoch >= currentEpoch()) revert EpochNotOver();
         if (epochFinalized[epoch]) revert AlreadyFinalized();
         epochFinalized[epoch] = true;
+        finalizedAt[epoch] = SafeCast.toUint64(block.timestamp);
 
         uint256 premiums = epochPremiums[epoch];
         uint256 payouts = epochPayouts[epoch];
@@ -355,14 +370,33 @@ contract Pool is Ownable {
     function claimRefund(uint256 epoch) external returns (uint256 amount) {
         if (!epochFinalized[epoch]) revert NotFinalized();
         if (refundClaimed[epoch][msg.sender]) revert AlreadyClaimed();
+        if (block.timestamp >= refundDeadline(epoch)) revert RefundWindowClosed();
         if (refundPot[epoch] == 0) revert NothingToRefund(); // also avoids dividing by 0 weight
         amount = refundPot[epoch] * refundWeight(epoch, msg.sender) / totalWeight[epoch];
         if (amount == 0) revert NothingToRefund();
 
         refundClaimed[epoch][msg.sender] = true;
+        refundsPaid[epoch] += amount;
         reservedForRefunds -= amount;
         emit RefundClaimed(epoch, msg.sender, amount);
         stablecoin.safeTransfer(msg.sender, amount);
+    }
+
+    /// @notice After the claim window, return a year's uncollected refunds (and rounding dust)
+    ///         to the pool, where they back claims and future refunds. Anyone can call.
+    function releaseUnclaimedRefunds(uint256 epoch) external returns (uint256 amount) {
+        if (!epochFinalized[epoch]) revert NotFinalized();
+        if (block.timestamp < refundDeadline(epoch)) revert RefundWindowOpen();
+        if (refundsReleased[epoch]) revert AlreadyReleased();
+        refundsReleased[epoch] = true;
+        amount = refundPot[epoch] - refundsPaid[epoch];
+        reservedForRefunds -= amount;
+        emit UnclaimedRefundsReleased(epoch, amount);
+    }
+
+    /// @notice Last moment (exclusive) to collect a finalized year's refund.
+    function refundDeadline(uint256 epoch) public view returns (uint256) {
+        return finalizedAt[epoch] + REFUND_CLAIM_WINDOW;
     }
 
     // ------------------------------------------------------------------

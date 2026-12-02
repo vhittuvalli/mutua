@@ -280,6 +280,58 @@ contract SafetyTest is Test {
         assertEq(_claim(alice), 50e6);
     }
 
+    // ------------------------ refund claim window ------------------------
+
+    function test_CanClaimUntilDeadline() public {
+        _endYear();
+        assertEq(pool.refundDeadline(0), vm.getBlockTimestamp() + 90 days);
+        vm.warp(pool.refundDeadline(0) - 1);
+        assertEq(_claim(alice), 50e6);
+    }
+
+    function test_RevertWhen_ClaimingAfterDeadline() public {
+        _endYear();
+        vm.warp(pool.refundDeadline(0));
+        vm.prank(alice);
+        vm.expectRevert(Pool.RefundWindowClosed.selector);
+        pool.claimRefund(0);
+    }
+
+    function test_UnclaimedRefundsReturnToPool() public {
+        _endYear(); // pot $150, $50 each
+        _claim(alice);
+        uint256 availableBefore = pool.availableBalance();
+
+        vm.expectRevert(Pool.RefundWindowOpen.selector);
+        pool.releaseUnclaimedRefunds(0);
+
+        vm.warp(pool.refundDeadline(0));
+        vm.expectEmit(address(pool));
+        emit Pool.UnclaimedRefundsReleased(0, 100e6);
+        vm.prank(makeAddr("anyone"));
+        assertEq(pool.releaseUnclaimedRefunds(0), 100e6); // bob's and carol's shares
+
+        assertEq(pool.reservedForRefunds(), 0);
+        assertEq(pool.availableBalance(), availableBefore + 100e6);
+
+        vm.expectRevert(Pool.AlreadyReleased.selector);
+        pool.releaseUnclaimedRefunds(0);
+    }
+
+    function test_ReleaseReturnsOnlyRoundingDustWhenAllClaimed() public {
+        _outcome(bob, true, false, 0); // 90%: uneven shares, so there's rounding dust
+        _endYear();
+        uint256 paid = _claim(alice) + _claim(bob) + _claim(carol);
+        vm.warp(pool.refundDeadline(0));
+        assertEq(pool.releaseUnclaimedRefunds(0), pool.refundPot(0) - paid);
+        assertEq(pool.reservedForRefunds(), 0);
+    }
+
+    function test_RevertWhen_ReleasingUnfinalizedYear() public {
+        vm.expectRevert(Pool.NotFinalized.selector);
+        pool.releaseUnclaimedRefunds(0);
+    }
+
     function test_RevertWhen_FinalizingCurrentEpoch() public {
         vm.expectRevert(Pool.EpochNotOver.selector);
         pool.finalizeEpoch(0);
