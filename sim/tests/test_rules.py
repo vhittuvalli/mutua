@@ -1,0 +1,120 @@
+"""The simulation's rules must match the Solidity contracts. Expected values below come from
+the contract tests (test/*.t.sol) and the worked examples used while designing them."""
+
+import numpy as np
+import pytest
+
+from mutua_sim.rules import (
+    Params,
+    apply_penalty,
+    claim_payout,
+    claim_penalty,
+    history_multiplier,
+    juror_settlement,
+    jury_verdict,
+    monthly_premium,
+    refund_pot,
+    refunds,
+)
+
+P = Params()
+
+
+# --- pricing: Pool.t.sol test_PremiumGrowsWithCarValue / test_BadYearCostsMore -----------
+
+
+def test_premium_matches_contract():
+    p = P.with_(base_premium=40, value_rate=0.003)
+    assert monthly_premium(20_000, None, p) == pytest.approx(100)
+    assert monthly_premium(18_000, None, p) == pytest.approx(94)
+    assert monthly_premium(60_000, None, p) == pytest.approx(220)
+
+
+def test_history_multiplier_matches_contract():
+    assert history_multiplier(None, P) == 1.0
+    assert history_multiplier(1.0, P) == pytest.approx(0.9)
+    assert history_multiplier(0.5, P) == pytest.approx(1.2)
+    assert history_multiplier(0.0, P) == pytest.approx(1.5)
+
+
+# --- safety score: Safety.t.sol and the 4-driver worked example --------------------------
+
+
+@pytest.mark.parametrize(
+    "approved,at_fault,paid,value,expected_score",
+    [
+        (True, False, 0, 20_000, 0.90),  # test_SmallNotAtFaultClaim
+        (True, False, 10_000, 20_000, 0.80),  # test_NotAtFaultPenaltyGrowsWithSize
+        (True, True, 20_000, 20_000, 0.30),  # test_AtFaultWriteOff
+        (False, False, 0, 20_000, 0.50),  # test_DeniedClaimPenalty
+        (True, False, 500, 20_000, 0.895),  # worked example: Bob
+        (True, True, 1_000, 10_000, 0.66),  # worked example: Carol
+    ],
+)
+def test_penalties_match_contract(approved, at_fault, paid, value, expected_score):
+    score = apply_penalty(1.0, claim_penalty(approved, at_fault, paid, value, P))
+    assert score == pytest.approx(expected_score)
+
+
+def test_penalties_floor_at_zero():
+    s = apply_penalty(1.0, claim_penalty(True, True, 20_000, 20_000, P))
+    s = apply_penalty(s, claim_penalty(False, False, 0, 20_000, P))
+    assert s == 0.0
+
+
+# --- payouts and refunds: Safety.t.sol / Pool.t.sol --------------------------------------
+
+
+def test_payout_cap():
+    assert claim_payout(2_000, 10_000, P) == 2_000
+    assert claim_payout(8_000, 10_000, P) == 2_500
+
+
+def test_refund_pot():
+    assert refund_pot(300, 0, 1e9, P) == 150  # test_EqualDriversGetEqualRefunds
+    assert refund_pot(300, 60, 1e9, P) == 120  # test_PayoutsShrinkThePot
+    assert refund_pot(300, 2_000, 1e9, P) == 0  # test_LossYearRefundsNothing
+
+
+def test_worked_example_refunds():
+    """Alice, Bob, Carol, Dan from the design discussion: pot $1,325."""
+    premiums = np.array([1_200, 1_200, 1_200, 600])
+    scores = np.array([1.0, 0.895, 0.66, 0.85])
+    r = refunds(1_325, premiums, scores, P)
+    assert r == pytest.approx([444.63, 397.94, 293.46, 188.97], abs=0.01)
+    assert r.sum() == pytest.approx(1_325)
+
+
+def test_safer_driver_gets_more():  # test_SaferDriverGetsMore
+    r = refunds(150, np.array([100, 100, 100]), np.array([1.0, 0.9, 0.3]), P)
+    assert r == pytest.approx([150 * 100 / 220, 150 * 90 / 220, 150 * 30 / 220])
+
+
+def test_alternative_formulas():
+    premiums = np.array([100, 100])
+    scores = np.array([1.0, 0.5])
+    assert refunds(100, premiums, scores, P.with_(refund_formula="squared")) == pytest.approx([80, 20])
+    assert refunds(100, premiums, scores, P.with_(refund_formula="threshold")) == pytest.approx([100, 0])
+    assert refunds(100, premiums, scores, P.with_(refund_formula="no_claims")) == pytest.approx([100, 0])
+
+
+# --- jury: Jury.t.sol --------------------------------------------------------------------
+
+
+def test_verdicts():
+    assert jury_verdict(3, 2, P) == "approved"
+    assert jury_verdict(1, 4, P) == "denied"
+    assert jury_verdict(2, 2, P) == "denied"  # test_TieIsDenied
+    assert jury_verdict(1, 1, P) == "redraw"  # test_TooFewVotesRedrawsJury
+
+
+def test_settlement_minority_slashed():  # test_MinorityIsSlashedAndMajoritySplitsIt
+    gains = juror_settlement([True, True, True, False, False], True, P)
+    assert gains[:3] == pytest.approx([5 + 20 / 3] * 3)
+    assert gains[3:] == [-10, -10]
+
+
+def test_settlement_no_show():  # test_NoShowIsSlashed
+    gains = juror_settlement([True, True, True, True, None], True, P)
+    assert gains[:4] == pytest.approx([7.5] * 4)
+    assert gains[4] == -10
