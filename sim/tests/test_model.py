@@ -97,3 +97,16 @@ def test_every_genuine_accident_is_recorded():
     genuine_filed = y["claims_filed"].sum() - y["fake_filed"].sum()
     assert len(r.claim_paid_fraction) == genuine_filed + y["claims_suppressed"].sum()
     assert (r.claim_paid_fraction[~r.claim_filed] == 0).all()
+
+
+def test_flat_pricing_charges_everyone_the_same():
+    """Experiment 5's flat scheme: no value rate and a 1.0x history multiplier."""
+    flat = Params(base_premium=25.0, value_rate=0.0, history_min=1.0, history_max=1.0)
+    r = simulate(flat, SMALL)
+    assert np.allclose(r.premiums_paid, 25.0 * 12 * SMALL.years)
+
+
+def test_value_pricing_charges_expensive_cars_more():
+    r = simulate(Params(history_min=1.0, history_max=1.0), SMALL)
+    order = np.argsort(r.car_value)
+    assert (np.diff(r.premiums_paid[order]) >= -1e-9).all()
