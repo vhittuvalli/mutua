@@ -48,18 +48,18 @@ contract Handler is Test {
     function fileClaim(uint256 actorSeed, uint256 amount, uint256 daysAgo) external {
         amount = bound(amount, 1, 20_000e6);
         daysAgo = bound(daysAgo, 0, 5);
-        if (block.timestamp < daysAgo * 1 days) return;
+        if (vm.getBlockTimestamp() < daysAgo * 1 days) return;
         vm.prank(_actor(actorSeed));
-        try claims.fileClaim(block.timestamp - daysAgo * 1 days, amount, "cid") {} catch {}
+        try claims.fileClaim(vm.getBlockTimestamp() - daysAgo * 1 days, amount, "cid") {} catch {}
     }
 
     function selectJury(uint256 claimSeed, bytes32 seed) external {
         uint256 count = claims.claimCount();
         if (count == 0) return;
         uint256 id = bound(claimSeed, 1, count);
-        vm.roll(block.number + 1);
-        vm.setBlockhash(block.number, seed);
-        vm.roll(block.number + 1);
+        vm.roll(vm.getBlockNumber() + 1);
+        vm.setBlockhash(vm.getBlockNumber(), seed);
+        vm.roll(vm.getBlockNumber() + 1);
         try claims.selectJury(id) {
             if (claims.getClaim(id).status == Claims.Status.Voting) juriesSeated++;
         } catch {}
@@ -74,7 +74,7 @@ contract Handler is Test {
         voters = bound(voters, 0, 5);
 
         (address[] memory jury,, uint64 commitEnds, uint64 revealEnds, uint32 round) = claims.getJury(id);
-        if (block.timestamp >= commitEnds) voters = 0; // commit window missed: everyone is a no-show
+        if (vm.getBlockTimestamp() >= commitEnds) voters = 0; // commit window missed: everyone is a no-show
         for (uint256 i; i < voters; i++) {
             bool approve = (approveMask >> i) & 1 == 1;
             bool fault = (faultMask >> i) & 1 == 1;
@@ -83,12 +83,12 @@ contract Handler is Test {
             claims.commitVote(id, commitment);
         }
         // Only ever move time forward: a real chain can't go back.
-        if (voters < 5 && block.timestamp < commitEnds) vm.warp(commitEnds);
+        if (voters < 5 && vm.getBlockTimestamp() < commitEnds) vm.warp(commitEnds);
         for (uint256 i; i < voters; i++) {
             vm.prank(jury[i]);
             claims.revealVote(id, (approveMask >> i) & 1 == 1, (faultMask >> i) & 1 == 1, bytes32(i));
         }
-        if (voters < 5 && block.timestamp < revealEnds) vm.warp(revealEnds);
+        if (voters < 5 && vm.getBlockTimestamp() < revealEnds) vm.warp(revealEnds);
         claims.resolve(id);
         resolvedClaims++;
     }
@@ -115,7 +115,7 @@ contract Handler is Test {
     /// `renewMask` decides one member), like real customers, so juries can still be formed.
     function warp(uint256 secs, uint16 renewMask) external {
         secs = bound(secs, 1 hours, 90 days);
-        vm.warp(block.timestamp + secs);
+        vm.warp(vm.getBlockTimestamp() + secs);
         for (uint256 i; i < actors.length; i++) {
             if (!pool.isCovered(actors[i]) && (renewMask >> i) & 1 == 1) {
                 vm.prank(actors[i]);

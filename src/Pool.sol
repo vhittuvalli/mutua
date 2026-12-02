@@ -406,7 +406,7 @@ contract Pool is Ownable {
         // falls in, not the year it was paid. Otherwise someone could prepay 12 months on the
         // last day of a year and claim a share of that year's refund for coverage they mostly
         // get next year.
-        uint256 perMonth = amount / months;
+        uint256 perMonth = monthlyPremium;
         for (uint256 k; k < months; k++) {
             uint256 epoch = epochAt(start + k * PERIOD);
             premiumsIn[epoch][msg.sender] += perMonth;
