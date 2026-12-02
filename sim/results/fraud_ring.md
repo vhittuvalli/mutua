@@ -1,8 +1,8 @@
 # Experiment 4: fraud ring size vs jury capture and profit
 
-300 registered jurors. Each ring member pays a $20k-car premium ($300/yr) and files one $9,000 fake claim a year. Ignores the 25% per-claim cap and safety penalties, so it overstates the ring's profit. The last column adds the proposed 10% claimant bond, lost on every fake that's caught.
+300 registered jurors. Each ring member pays a $20k-car premium ($300/yr) and files one $9,000 fake claim a year. Ignores the 25% per-claim cap and safety penalties, so it overstates the ring's profit. The last column adds the contract's claimant bond (10%, max $1,000: $900 here), lost on every fake that's caught.
 
-| ring members | share of jurors | capture chance (exact) | capture (simulated) | fraud income / yr | ring's premiums / yr | net / yr | net / yr with 10% bond |
+| ring members | share of jurors | capture chance (exact) | capture (simulated) | fraud income / yr | ring's premiums / yr | net / yr (no bond) | net / yr with bond |
 |---|---|---|---|---|---|---|---|
 | 1 | 0% | 0.00% | 0.00% | $0 | $300 | $-300 | $-1,200 |
 | 5 | 2% | 0.00% | 0.00% | $0 | $1,500 | $-1,500 | $-6,000 |

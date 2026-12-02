@@ -33,6 +33,18 @@ contract Claims {
     /// @notice Approved claims are paid in weekly batches. Everyone approved in the same week
     ///         shares the pool fairly (see `Pool.quoteBatch`), instead of first-come-first-served.
     uint256 public constant PAYOUT_BATCH = 7 days;
+    /// @notice Claimant bond: a deposit of 10% of the claim, at most $1,000, paid when filing.
+    ///         Returned if the claim is approved (or withdrawn before a jury is seated). If the
+    ///         majority denies it, it is split among the jurors who voted deny.
+    /// @dev Without it, voting "approve" on everything without reading the evidence pays better
+    ///      than diligence (~95% of claims are genuine, so it matches the majority almost always).
+    ///      The bond rewards catching fakes, which lazy approvers never do. Experiment 3: with this
+    ///      bond a diligent juror earns ~$3.50 more per claim than a lazy one. A $500 cap with half
+    ///      going to the pool was tested too, and lazy approving still won.
+    uint256 public constant BOND_BPS = 1_000; // 10%
+    uint256 public constant MAX_BOND = 1_000e6; // $1,000
+    /// @notice Share of a forfeited bond paid to the deny-voters; the rest goes to the pool.
+    uint256 public constant BOND_TO_JURORS_BPS = 10_000; // 100%
 
     enum Status {
         None, // claim id does not exist
@@ -55,6 +67,7 @@ contract Claims {
         bool claimantAtFault; // jury's verdict on fault; feeds the safety score
         uint256 paidAmount; // what the pool actually paid (may be capped below `amount`)
         uint256 payoutBatch; // the week whose batch pays this claim (set when approved)
+        uint256 bond; // deposit held while the claim is open (see BOND_BPS)
     }
 
     /// @notice Jury state for one claim.
@@ -72,7 +85,7 @@ contract Claims {
     /// @dev Result of settling a jury round, paid out by `_payJurors`.
     struct Settlement {
         address[] winners;
-        uint256 share; // slashed money each winner receives
+        uint256 share; // slashed money (+ bond share, on a denial) each winner receives
         uint256 leftover; // rounding dust (or everything, if no winners): returned to the pool
     }
 
@@ -134,6 +147,9 @@ contract Claims {
     );
     event JurorUnregistered(address indexed juror);
     event ClaimQueued(uint256 indexed claimId, uint256 indexed batch);
+    event BondPosted(uint256 indexed claimId, uint256 amount);
+    event BondReturned(uint256 indexed claimId, uint256 amount);
+    event BondForfeited(uint256 indexed claimId, uint256 toJurors, uint256 toPool);
     event ClaimPaid(uint256 indexed claimId, uint256 requested, uint256 paid);
     event BatchSettled(uint256 indexed batch, uint256 claims, uint256 requested, uint256 paid);
 
@@ -255,6 +271,7 @@ contract Claims {
             revert AccidentAlreadyWithdrawn();
         }
 
+        uint256 bond = bondFor(amount);
         claimId = ++claimCount;
         claims[claimId] = Claim({
             claimant: msg.sender,
@@ -266,13 +283,22 @@ contract Claims {
             status: Status.Pending,
             claimantAtFault: false,
             paidAmount: 0,
-            payoutBatch: 0
+            payoutBatch: 0,
+            bond: bond
         });
         openClaimOf[msg.sender] = claimId;
         // Jurors are picked from the hash of a *later* block, which nobody knows yet.
         juries[claimId].seedBlock = SafeCast.toUint64(block.number);
 
         emit ClaimFiled(claimId, msg.sender, SafeCast.toUint64(accidentTime), amount, evidenceCid);
+        emit BondPosted(claimId, bond);
+        stablecoin.safeTransferFrom(msg.sender, address(this), bond);
+    }
+
+    /// @notice The bond required to file a claim for `amount`: BOND_BPS, capped at MAX_BOND.
+    function bondFor(uint256 amount) public pure returns (uint256) {
+        uint256 bond = amount * BOND_BPS / 10_000;
+        return bond < MAX_BOND ? bond : MAX_BOND;
     }
 
     /// @notice Randomly pick JURY_SIZE jurors for a pending claim. Anyone can call this
@@ -420,7 +446,7 @@ contract Claims {
         if (votesCast < QUORUM) {
             // Too few jurors showed up to trust the result. Draw a fresh jury rather than
             // punishing the claimant for absent jurors. The no-shows are slashed.
-            Settlement memory noShows = _settleJurors(claimId, j.round, false, false);
+            Settlement memory noShows = _settleJurors(claimId, j.round, false, false, 0);
             j.round++;
             j.approveVotes = 0;
             j.denyVotes = 0;
@@ -441,7 +467,19 @@ contract Claims {
         delete openClaimOf[c.claimant];
 
         emit ClaimResolved(claimId, approved, c.claimantAtFault, j.approveVotes, j.denyVotes);
-        Settlement memory settlement = _settleJurors(claimId, j.round, true, approved);
+
+        // Approved: the bond goes back to the claimant. Denied: BOND_TO_JURORS_BPS of it to the
+        // deny-voters (added to their settlement), any rest to the pool (with slashing leftovers).
+        uint256 bond = c.bond;
+        c.bond = 0;
+        uint256 bondToJurors = approved ? 0 : bond * BOND_TO_JURORS_BPS / 10_000;
+        Settlement memory settlement = _settleJurors(claimId, j.round, true, approved, bondToJurors);
+        if (approved) {
+            emit BondReturned(claimId, bond);
+        } else {
+            settlement.leftover += bond - bondToJurors;
+            emit BondForfeited(claimId, bondToJurors, bond - bondToJurors);
+        }
 
         if (approved) {
             // Not paid yet: queued for this week's batch. The safety penalty depends on the
@@ -453,7 +491,11 @@ contract Claims {
         }
 
         // Interactions last: every record and log above is final before any money moves.
-        if (!approved) pool.recordClaimOutcome(c.claimant, false, c.claimantAtFault, 0);
+        if (approved) {
+            if (bond > 0) stablecoin.safeTransfer(c.claimant, bond);
+        } else {
+            pool.recordClaimOutcome(c.claimant, false, c.claimantAtFault, 0);
+        }
         _payJurors(settlement);
     }
 
@@ -524,8 +566,9 @@ contract Claims {
     ///      are betting on the answer the rest of the jury will reach (a "Schelling point").
     /// @param decided False when quorum failed: there is no majority, so only no-shows are
     ///        slashed, nobody is rewarded, and slashed money goes to the pool.
+    /// @param bonus Extra money split among the winners (the deny-voters' half of a forfeited bond).
     ///      Only updates records; `_payJurors` moves the money afterwards.
-    function _settleJurors(uint256 claimId, uint32 round, bool decided, bool approved)
+    function _settleJurors(uint256 claimId, uint32 round, bool decided, bool approved, uint256 bonus)
         internal
         returns (Settlement memory st)
     {
@@ -548,8 +591,9 @@ contract Claims {
             }
         }
 
-        uint256 share = winnerCount > 0 ? slashed / winnerCount : 0;
-        uint256 leftover = slashed - share * winnerCount; // rounding dust, or all of it if no winners
+        uint256 toSplit = slashed + bonus;
+        uint256 share = winnerCount > 0 ? toSplit / winnerCount : 0;
+        uint256 leftover = toSplit - share * winnerCount; // rounding dust, or all of it if no winners
         emit JurorsSettled(claimId, round, winnerCount, slashed);
 
         address[] memory majority = new address[](winnerCount);
@@ -606,8 +650,12 @@ contract Claims {
         c.status = Status.Withdrawn;
         delete openClaimOf[msg.sender];
         lastWithdrawalAt[msg.sender] = SafeCast.toUint64(block.timestamp);
+        uint256 bond = c.bond;
+        c.bond = 0;
 
         emit ClaimWithdrawn(claimId, msg.sender);
+        emit BondReturned(claimId, bond);
+        if (bond > 0) stablecoin.safeTransfer(msg.sender, bond);
     }
 
     function getJury(uint256 claimId)

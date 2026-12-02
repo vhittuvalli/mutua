@@ -17,8 +17,8 @@ from mutua_sim.rules import Params
 SEEDS = 30
 FORMULAS = [
     ("no claims only", Params(refund_formula="no_claims")),
-    ("linear (contract)", Params(refund_formula="linear")),
-    ("squared", Params(refund_formula="squared")),
+    ("linear (old contract)", Params(refund_formula="linear")),
+    ("squared (contract)", Params(refund_formula="squared")),
     ("threshold 70%", Params(refund_formula="threshold", threshold=0.7)),
 ]
 

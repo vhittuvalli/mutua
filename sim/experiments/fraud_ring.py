@@ -13,13 +13,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from experiments.common import save, write_table
-from mutua_sim.rules import monthly_premium, Params
+from mutua_sim.rules import Params, claimant_bond, monthly_premium
 
 JURORS = 300  # registered jurors in a 1,000-member pool (30%)
 FAKE_CLAIM = 9_000.0  # typical fake claim (30-60% of a $20k car)
 CLAIMS_PER_MEMBER_YEAR = 1  # each ring member files one fake claim a year
 RING_SIZES = [1, 5, 10, 20, 30, 45, 60, 90, 120, 150]
-BOND = 0.10  # proposed claimant bond (experiment 3), lost when a fake is caught
+BOND = claimant_bond(FAKE_CLAIM, Params())  # contract bond ($1,000 cap), lost when a fake is caught
 
 
 def capture_prob(ring: int, jurors: int, seats: int = 5, need: int = 3) -> float:
@@ -52,7 +52,7 @@ def main():
         # Uncaptured fakes still face honest jurors, who catch ~99% of them; ignore that income.
         income = ring * CLAIMS_PER_MEMBER_YEAR * p * FAKE_CLAIM
         cost = ring * yearly_cost
-        bond_lost = ring * CLAIMS_PER_MEMBER_YEAR * (1 - p) * BOND * FAKE_CLAIM
+        bond_lost = ring * CLAIMS_PER_MEMBER_YEAR * (1 - p) * BOND
         rows.append([ring, f"{ring / JURORS:.0%}", f"{p:.2%}", f"{s:.2%}",
                      f"${income:,.0f}", f"${cost:,.0f}", f"${income - cost:+,.0f}",
                      f"${income - cost - bond_lost:+,.0f}"])  # fmt: skip
@@ -73,12 +73,13 @@ def main():
         "fraud_ring",
         "Experiment 4: fraud ring size vs jury capture and profit",
         ["ring members", "share of jurors", "capture chance (exact)", "capture (simulated)",
-         "fraud income / yr", "ring's premiums / yr", "net / yr", "net / yr with 10% bond"],  # fmt: skip
+         "fraud income / yr", "ring's premiums / yr", "net / yr (no bond)", "net / yr with bond"],  # fmt: skip
         rows,
         notes=f"{JURORS} registered jurors. Each ring member pays a $20k-car premium "
         f"(${yearly_cost:,.0f}/yr) and files one ${FAKE_CLAIM:,.0f} fake claim a year. "
         "Ignores the 25% per-claim cap and safety penalties, so it overstates the ring's profit. "
-        "The last column adds the proposed 10% claimant bond, lost on every fake that's caught.",
+        f"The last column adds the contract's claimant bond (10%, max $1,000: ${BOND:,.0f} here), "
+        "lost on every fake that's caught.",
     )
 
 

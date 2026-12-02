@@ -5,10 +5,15 @@ A juror on a jury can be:
   lazy     - always votes "approve" without reading. The best lazy strategy, because most
              claims are genuine, so "approve" usually matches the majority.
   no-show  - never votes
-Honest juries only work if diligent beats lazy *after* the effort cost. The last two schemes
-test a proposed fix: a claimant bond, forfeited to the deny-voters if the claim is denied. For each pay scheme we
-estimate a juror's expected profit per claim for each strategy (the other 4 jurors diligent),
-and how often fake claims slip through as more of the jury turns lazy.
+Honest juries only work if diligent beats lazy *after* the effort cost. The bond schemes test
+the fix: a claimant bond, refunded if approved; if denied, (part of) it goes to the deny-voters.
+For each pay scheme we estimate a juror's expected profit per claim for each strategy (the other
+4 jurors diligent), and how often fake claims slip through as more of the jury turns lazy.
+
+Profits include each juror's share of the refund pot lost when a fake is approved (it shrinks
+the year's surplus). This is the "approving fakes costs me my refund" incentive; the table
+shows how small it is, because the loss is spread over the whole pool and one vote rarely
+decides the outcome.
 """
 
 import matplotlib.pyplot as plt
@@ -16,22 +21,23 @@ import numpy as np
 
 from experiments.common import save, write_table
 from mutua_sim.model import _severity
-from mutua_sim.rules import Params, jury_verdict, juror_settlement
+from mutua_sim.rules import Params, bond_to_jurors, jury_verdict, juror_settlement
 
 TRIALS = 200_000
 EFFORT_COST = 4.0  # $ of time to read evidence and decide
 ACCURACY = 0.9
 FAKE_SHARE = 0.05  # share of filed claims that are fake (roughly what the pool simulation sees)
+POOL_MEMBERS = 1_000  # members sharing the refund pot
 
 SCHEMES = {
-    "flat $5 + penalties (contract)": dict(reward=lambda amt: 5.0, slash=10.0),
-    "penalties only": dict(reward=lambda amt: 0.0, slash=10.0),
-    "0.5% of claim + penalties": dict(reward=lambda amt: 0.005 * amt, slash=10.0),
-    "flat $5, no penalties": dict(reward=lambda amt: 5.0, slash=0.0),
-    # Proposed fix: the claimant posts a bond (refunded if approved). If the claim is denied,
-    # the bond is split among the jurors who voted deny, so catching fakes pays.
-    "contract + 5% claimant bond": dict(reward=lambda amt: 5.0, slash=10.0, bond=0.05),
-    "contract + 10% claimant bond": dict(reward=lambda amt: 5.0, slash=10.0, bond=0.10),
+    "flat $5 + penalties (no bond)": dict(p=Params(bond_share=0.0)),
+    "penalties only": dict(p=Params(bond_share=0.0, juror_reward=0.0)),
+    "0.5% of claim + penalties": dict(p=Params(bond_share=0.0), reward_share=0.005),
+    "flat $5, no penalties": dict(p=Params(bond_share=0.0, slash_amount=0.0)),
+    "5% bond, all to deny-voters": dict(p=Params(bond_share=0.05, bond_cap=1e12, bond_to_jurors=1.0)),
+    "10% bond, all to deny-voters": dict(p=Params(bond_share=0.10, bond_cap=1e12, bond_to_jurors=1.0)),
+    "10% bond <= $500, half to deny-voters": dict(p=Params(bond_cap=500, bond_to_jurors=0.5)),
+    "10% bond <= $1,000, all to deny-voters (contract)": dict(p=Params()),
 }
 
 
@@ -51,22 +57,24 @@ def vote(rng, strategy, genuine):
 
 
 def expected_profit(scheme, strategy, rng):
-    """Our juror (seat 0) plays `strategy`; the other 4 are diligent."""
+    """Our juror (seat 0) plays `strategy`; the other 4 are diligent.
+    Returns (profit per claim after effort, of which: refund pot lost to approved fakes)."""
     fake, amount = draw_claims(rng, TRIALS)
-    total = 0.0
+    total = refund_effect = 0.0
     for k in range(TRIALS):
         genuine = not fake[k]
         votes = [vote(rng, strategy, genuine)] + [vote(rng, "diligent", genuine) for _ in range(4)]
         cast = [v for v in votes if v is not None]
         approved = jury_verdict(sum(cast), len(cast) - sum(cast), Params()) == "approved"
-        p = Params(juror_reward=scheme["reward"](amount[k]), slash_amount=scheme["slash"])
-        gain = juror_settlement(votes, approved, p)[0]
-        if not approved and scheme.get("bond") and votes[0] is False:
-            deny_voters = sum(v is False for v in votes)
-            gain += scheme["bond"] * amount[k] / deny_voters
-        total += gain
+        p = scheme["p"]
+        if "reward_share" in scheme:
+            p = p.with_(juror_reward=scheme["reward_share"] * amount[k])
+        bonus = 0.0 if approved else bond_to_jurors(amount[k], p)
+        total += juror_settlement(votes, approved, p, bonus)[0]
+        if approved and not genuine:  # a paid fake shrinks everyone's refund
+            refund_effect -= amount[k] * p.refund_share / POOL_MEMBERS
     cost = EFFORT_COST if strategy == "diligent" else 0.0
-    return total / TRIALS - cost
+    return (total + refund_effect) / TRIALS - cost, refund_effect / TRIALS
 
 
 def fake_approval_rate(lazy_jurors, rng, trials=50_000):
@@ -82,20 +90,27 @@ def main():
     rng = np.random.default_rng(0)
     rows, profits = [], {}
     for name, scheme in SCHEMES.items():
-        prof = {s: expected_profit(scheme, s, rng) for s in ["diligent", "lazy", "no-show"]}
+        results = {s: expected_profit(scheme, s, rng) for s in ["diligent", "lazy", "no-show"]}
+        prof = {s: r[0] for s, r in results.items()}
+        refund_gap = results["diligent"][1] - results["lazy"][1]
         profits[name] = prof
         best = max(prof, key=prof.get)
         rows.append([name] + [f"${prof[s]:+.2f}" for s in ["diligent", "lazy", "no-show"]]
-                    + [f"${prof['diligent'] - prof['lazy']:+.2f}", best])  # fmt: skip
+                    + [f"${prof['diligent'] - prof['lazy']:+.2f}", f"${refund_gap:+.3f}", best])  # fmt: skip
 
     write_table(
         "juror_pay",
         "Experiment 3: juror pay schemes",
         ["scheme", "diligent (after $4 effort)", "lazy (always approve)", "no-show",
-         "diligence pays by", "best strategy"],  # fmt: skip
+         "diligence pays by", "of which: refund pot effect", "best strategy"],  # fmt: skip
         rows,
         notes=f"Expected profit per claim for one juror when the other 4 are diligent. "
-        f"{TRIALS:,} simulated claims, {FAKE_SHARE:.0%} fake, diligent jurors {ACCURACY:.0%} accurate.",
+        f"{TRIALS:,} simulated claims, {FAKE_SHARE:.0%} fake, diligent jurors {ACCURACY:.0%} accurate. "
+        f"Profits include the juror's share of the refund pot lost to approved fakes "
+        f"({POOL_MEMBERS:,} members); the 'refund pot effect' column is how much of the diligent-vs-lazy "
+        "gap that accounts for. Not modeled: a bond makes a correct deny pay more than a correct "
+        "approve, which could tilt jurors toward deny on toss-up claims (jurors here have fixed "
+        "accuracy).",
     )
 
     lazy_counts = range(6)

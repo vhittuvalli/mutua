@@ -487,7 +487,8 @@ contract JuryTest is Test {
         uint256 aliceBefore = usdc.balanceOf(alice);
         _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
         claims.resolve(id);
-        assertEq(usdc.balanceOf(alice), aliceBefore); // not paid until the week's batch settles
+        // Only the $250 bond comes back now; the payout waits for the week's batch.
+        assertEq(usdc.balanceOf(alice), aliceBefore + 250e6);
         uint256 poolBefore = pool.poolBalance(); // $4,800 of premiums - 5 x $5 juror rewards
 
         _settle(id);
@@ -495,7 +496,7 @@ contract JuryTest is Test {
         uint256 expected = poolBefore / 4;
         assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Paid));
         assertEq(claims.getClaim(id).paidAmount, expected);
-        assertEq(usdc.balanceOf(alice), aliceBefore + expected);
+        assertEq(usdc.balanceOf(alice), aliceBefore + 250e6 + expected);
     }
 
     function test_VerdictLowersClaimantSafetyScore() public {
@@ -751,5 +752,102 @@ contract JuryTest is Test {
         vm.prank(members[1]);
         vm.expectRevert(Claims.NotJuror.selector);
         claims.topUpStake();
+    }
+
+    // --------------------------- claimant bond ---------------------------
+
+    function test_BondIsTenPercentCappedAt1000() public view {
+        assertEq(claims.bondFor(2_500e6), 250e6);
+        assertEq(claims.bondFor(10_000e6), 1_000e6);
+        assertEq(claims.bondFor(18_000e6), 1_000e6); // capped
+        assertEq(claims.bondFor(9), 0); // dust-size claims round to no bond
+    }
+
+    function testFuzz_BondNeverExceedsTenPercentOrCap(uint256 amount) public view {
+        amount = bound(amount, 0, 1e18);
+        uint256 bond = claims.bondFor(amount);
+        assertLe(bond, amount / 10);
+        assertLe(bond, 1_000e6);
+    }
+
+    function test_FilingTakesTheBond() public {
+        uint256 before = usdc.balanceOf(alice);
+        vm.expectEmit(address(claims));
+        emit Claims.BondPosted(1, 250e6);
+        uint256 id = _fileAliceClaim();
+        assertEq(claims.getClaim(id).bond, 250e6);
+        assertEq(usdc.balanceOf(alice), before - 250e6);
+        assertEq(usdc.balanceOf(address(claims)), 250e6);
+    }
+
+    function test_RevertWhen_ClaimantCantPayBond() public {
+        vm.prank(alice);
+        usdc.approve(address(claims), 0);
+        vm.prank(alice);
+        vm.expectRevert(); // ERC20InsufficientAllowance
+        claims.fileClaim(vm.getBlockTimestamp(), 2_500e6, CID);
+    }
+
+    function test_ApprovedClaimGetsBondBack() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        uint256 before = usdc.balanceOf(alice);
+        _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
+        vm.expectEmit(address(claims));
+        emit Claims.BondReturned(id, 250e6);
+        claims.resolve(id);
+        assertEq(usdc.balanceOf(alice), before + 250e6);
+        assertEq(claims.getClaim(id).bond, 0);
+    }
+
+    /// Fake caught: the $250 bond is split among the deny-voters.
+    function test_DeniedClaimBondGoesToDenyVoters() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        uint256 aliceBefore = usdc.balanceOf(alice);
+        _votes(id, jury, [false, false, false, false, true], [false, false, false, false, false], 5);
+        uint256[] memory before = _balances(jury);
+        uint256 poolBefore = pool.poolBalance();
+
+        vm.expectEmit(address(claims));
+        emit Claims.BondForfeited(id, 250e6, 0);
+        claims.resolve(id);
+
+        // 4 deny-voters split the $250 bond + the lazy approver's $10 slash = $65 each, + $5.
+        for (uint256 i; i < 4; i++) {
+            assertEq(usdc.balanceOf(jury[i]), before[i] + 5e6 + 65e6);
+        }
+        assertEq(usdc.balanceOf(jury[4]), before[4]); // the approver gets nothing (and is slashed)
+        assertEq(claims.stakeOf(jury[4]), STAKE - 10e6);
+        assertEq(pool.poolBalance(), poolBefore - 4 * 5e6); // pool only paid the rewards
+        assertEq(usdc.balanceOf(alice), aliceBefore); // bond not returned
+    }
+
+    /// Lazy approving pays less than catching a fake: the core reason for the bond.
+    function test_CatchingAFakePaysMoreThanApprovingIt() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [false, false, false, true, true], [false, false, false, false, false], 5);
+        uint256[] memory before = _balances(jury);
+        claims.resolve(id);
+        uint256 diligent = usdc.balanceOf(jury[0]) - before[0];
+        uint256 lazy = usdc.balanceOf(jury[3]) - before[3];
+        assertEq(lazy, 0);
+        assertEq(diligent, 5e6 + uint256(250e6 + 20e6) / 3); // reward + share of bond and slashes
+    }
+
+    function test_RedrawKeepsTheBond() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _votes(id, jury, [true, true, false, false, false], [false, false, false, false, false], 2);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        claims.resolve(id); // below quorum: new jury
+        assertEq(claims.getClaim(id).bond, 250e6);
+    }
+
+    function test_WithdrawingReturnsTheBond() public {
+        _registerAll();
+        uint256 before = usdc.balanceOf(alice);
+        uint256 id = _fileAliceClaim();
+        vm.prank(alice);
+        claims.withdrawClaim(id);
+        assertEq(usdc.balanceOf(alice), before);
+        assertEq(claims.getClaim(id).bond, 0);
     }
 }

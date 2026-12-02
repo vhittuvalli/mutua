@@ -16,19 +16,30 @@ def test_deterministic_for_a_seed():
 
 
 def test_money_is_conserved():
-    """End balance = reserve + premiums - payouts - juror rewards - refunds."""
+    """End balance = reserve + premiums + forfeited bonds (pool's half) - payouts - juror
+    rewards - refunds."""
     r = simulate(Params(), SMALL.with_(initial_reserve=5_000))
     y = r.yearly
     expected = 5_000 + y["premiums"].sum() - y["payouts"].sum() - y["juror_rewards"].sum()
+    expected += y["bonds_to_pool"].sum()
     expected -= r.refunds_received.sum()
     assert y["end_balance"][-1] == pytest.approx(expected)
     assert y["end_balance"].min() >= -1e-6
 
 
-def test_juror_settlements_net_to_rewards():
-    """Slashes only move money between jurors; the pool pays just the $5 rewards."""
+def test_juror_settlements_net_to_rewards_and_bonds():
+    """Slashes only move money between jurors; jurors gain the pool's $5 rewards plus the
+    deny-voters' half of forfeited bonds."""
     r = simulate(Params(), SMALL)
-    assert r.juror_earnings.sum() == pytest.approx(r.yearly["juror_rewards"].sum())
+    y = r.yearly
+    assert r.juror_earnings.sum() == pytest.approx(y["juror_rewards"].sum() + y["bonds_to_jurors"].sum())
+    assert r.bonds_lost.sum() == pytest.approx(y["bonds_to_jurors"].sum() + y["bonds_to_pool"].sum())
+
+
+def test_fraudsters_lose_bonds():
+    r = simulate(Params(), World(n_drivers=1_000, years=5, mix=(0.45, 0.30, 0.10, 0.15)))
+    lost = r.by_type(r.bonds_lost)
+    assert lost["fraudster"] > 10 * lost["safe"]
 
 
 def test_no_accidents_means_half_of_premiums_refunded():

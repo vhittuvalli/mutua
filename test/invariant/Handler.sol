@@ -148,6 +148,11 @@ contract Handler is Test {
         } catch {}
     }
 
+    function releaseUnclaimedRefunds(uint256 epochSeed) external {
+        uint256 epoch = bound(epochSeed, 0, pool.currentEpoch());
+        try pool.releaseUnclaimedRefunds(epoch) {} catch {}
+    }
+
     function claimRefund(uint256 actorSeed, uint256 epochSeed) external {
         uint256 epoch = bound(epochSeed, 0, pool.currentEpoch());
         vm.prank(_actor(actorSeed));
