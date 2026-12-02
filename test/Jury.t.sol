@@ -475,15 +475,25 @@ contract JuryTest is Test {
         assertEq(claims.openClaimOf(alice), 0);
     }
 
+    /// Approved claims wait for the end of the week, then the batch is paid.
+    function _settle(uint256 id) internal {
+        uint256 batch = claims.getClaim(id).payoutBatch;
+        vm.warp(claims.batchEnds(batch));
+        claims.settleBatch(batch);
+    }
+
     function test_ApprovedClaimIsPaidFromPool() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
         uint256 aliceBefore = usdc.balanceOf(alice);
-        uint256 poolBefore = pool.poolBalance(); // 8 members x 6 months x $100 = $4,800
         _votes(id, jury, [true, true, true, true, true], [false, false, false, false, false], 5);
         claims.resolve(id);
+        assertEq(usdc.balanceOf(alice), aliceBefore); // not paid until the week's batch settles
+        uint256 poolBefore = pool.poolBalance(); // $4,800 of premiums - 5 x $5 juror rewards
 
-        // Asked for $2,500, but one claim can take at most 25% of $4,800 = $1,200.
+        _settle(id);
+        // Asked for $2,500, but one claim can take at most 25% of the pool.
         uint256 expected = poolBefore / 4;
+        assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Paid));
         assertEq(claims.getClaim(id).paidAmount, expected);
         assertEq(usdc.balanceOf(alice), aliceBefore + expected);
     }
@@ -492,6 +502,8 @@ contract JuryTest is Test {
         (uint256 id, address[] memory jury) = _claimInVoting();
         _votes(id, jury, [true, true, true, true, true], [true, true, true, false, false], 5);
         claims.resolve(id);
+        assertEq(pool.safetyScore(0, alice), 10_000); // recorded when paid, as it depends on the amount
+        _settle(id);
 
         // Approved, at fault: 30% + 40% x (paid / car value).
         uint256 paid = claims.getClaim(id).paidAmount;
@@ -672,10 +684,10 @@ contract JuryTest is Test {
             assertEq(usdc.balanceOf(jury[i]), before[i]); // stake reduced, wallet unchanged
             assertEq(claims.stakeOf(jury[i]), STAKE - 10e6);
         }
-        // Pool paid the claim and 3 rewards, and received the rounding dust.
-        uint256 paid = claims.getClaim(id).paidAmount;
+        // Pool paid 3 rewards and received the rounding dust. The claim itself is paid later,
+        // with its weekly batch.
         uint256 dust = 20e6 - share * 3;
-        assertEq(pool.poolBalance(), poolBefore - paid - 3 * 5e6 + dust);
+        assertEq(pool.poolBalance(), poolBefore - 3 * 5e6 + dust);
     }
 
     function test_NoShowIsSlashed() public {

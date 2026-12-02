@@ -440,27 +440,80 @@ contract PoolTest is Test {
         pool.payClaim(alice, 1);
     }
 
-    function test_PayClaimPaysInFullUnderCap() public {
-        address claimsAddr = makeAddr("claims");
-        pool.setClaimsContract(claimsAddr);
-        usdc.mint(address(pool), 10_000e6);
-
-        vm.prank(claimsAddr);
-        uint256 paid = pool.payClaim(bob, 2_000e6); // 20% of pool
-        assertEq(paid, 2_000e6);
-        assertEq(usdc.balanceOf(bob), 10_000e6 + 2_000e6);
+    function _quote(uint256 a, uint256 b, uint256 c) internal view returns (uint256[] memory) {
+        uint256[] memory req = new uint256[](3);
+        (req[0], req[1], req[2]) = (a, b, c);
+        return pool.quoteBatch(req);
     }
 
-    function test_PayClaimIsCappedAtQuarterOfPool() public {
+    function test_QuotePaysInFullUnderCap() public {
+        usdc.mint(address(pool), 10_000e6);
+        uint256[] memory paid = _quote(2_000e6, 500e6, 0); // each under 25%, total under pool
+        assertEq(paid[0], 2_000e6);
+        assertEq(paid[1], 500e6);
+        assertEq(paid[2], 0);
+    }
+
+    function test_QuoteCapsEachClaimAtQuarterOfPool() public {
+        usdc.mint(address(pool), 10_000e6);
+        uint256[] memory paid = _quote(8_000e6, 1_000e6, 0);
+        assertEq(paid[0], 2_500e6); // capped
+        assertEq(paid[1], 1_000e6); // unaffected by the big claim
+    }
+
+    /// Hailstorm: claims in one batch add up to more than the pool. Everyone gets the same %.
+    function test_QuoteSplitsPoolProRataWhenOverBudget() public {
+        usdc.mint(address(pool), 6_000e6);
+        uint256[] memory req = new uint256[](10);
+        for (uint256 i; i < 10; i++) {
+            req[i] = 1_000e6; // $10,000 asked of a $6,000 pool (each under the $1,500 cap)
+        }
+        uint256[] memory paid = pool.quoteBatch(req);
+        for (uint256 i; i < 10; i++) {
+            assertEq(paid[i], 600e6); // everyone 60%
+        }
+    }
+
+    function test_QuoteProRataAppliesAfterCap() public {
+        usdc.mint(address(pool), 4_000e6);
+        // Caps: $1,000 each. Capped total $1,000 + $1,000 + $500 = $2,500 < $4,000: no scaling.
+        uint256[] memory paid = _quote(9_000e6, 3_000e6, 500e6);
+        assertEq(paid[0], 1_000e6);
+        assertEq(paid[1], 1_000e6);
+        assertEq(paid[2], 500e6);
+    }
+
+    function testFuzz_QuoteNeverExceedsPoolOrRequest(uint256 balance, uint256 a, uint256 b, uint256 c) public {
+        balance = bound(balance, 0, 1e15);
+        a = bound(a, 0, 1e15);
+        b = bound(b, 0, 1e15);
+        c = bound(c, 0, 1e15);
+        usdc.mint(address(pool), balance);
+        uint256[] memory paid = _quote(a, b, c);
+        assertLe(paid[0], a);
+        assertLe(paid[1], b);
+        assertLe(paid[2], c);
+        assertLe(paid[0] + paid[1] + paid[2], pool.availableBalance());
+    }
+
+    function test_PayClaimPaysExactAmount() public {
         address claimsAddr = makeAddr("claims");
         pool.setClaimsContract(claimsAddr);
         usdc.mint(address(pool), 10_000e6);
 
         vm.expectEmit(address(pool));
-        emit Pool.PaidOut(bob, 8_000e6, 2_500e6);
+        emit Pool.PaidOut(bob, 2_000e6, 2_000e6);
         vm.prank(claimsAddr);
-        uint256 paid = pool.payClaim(bob, 8_000e6);
-        assertEq(paid, 2_500e6);
-        assertEq(pool.poolBalance(), 7_500e6);
+        pool.payClaim(bob, 2_000e6);
+        assertEq(usdc.balanceOf(bob), 10_000e6 + 2_000e6);
+    }
+
+    function test_RevertWhen_PayingMoreThanAvailable() public {
+        address claimsAddr = makeAddr("claims");
+        pool.setClaimsContract(claimsAddr);
+        usdc.mint(address(pool), 1_000e6);
+        vm.prank(claimsAddr);
+        vm.expectRevert(Pool.InsufficientFunds.selector);
+        pool.payClaim(bob, 1_000e6 + 1);
     }
 }

@@ -20,8 +20,9 @@ contract Pool is Ownable {
     /// @notice Coverage can never be prepaid further than this ahead of now,
     ///         so premium changes take effect within a year.
     uint256 public constant MAX_PREPAID = 12 * PERIOD;
-    /// @notice One claim can take at most this share of the pool (basis points, 10_000 = 100%),
-    ///         so a single huge claim can't drain everyone's money.
+    /// @notice One claim can take at most this share of the pool when its payout batch is
+    ///         settled (basis points, 10_000 = 100%), so a single huge claim can't drain
+    ///         everyone's money.
     uint256 public constant MAX_CLAIM_SHARE_BPS = 2_500;
 
     /// @notice One policy year. Refunds are worked out per year.
@@ -136,6 +137,7 @@ contract Pool is Ownable {
     error NotFinalized();
     error AlreadyClaimed();
     error NothingToRefund();
+    error InsufficientFunds();
 
     constructor(IERC20 _stablecoin, uint256 _basePremium, uint256 _valueRateBps) Ownable(msg.sender) {
         if (address(_stablecoin) == address(0)) revert ZeroAddress();
@@ -250,14 +252,37 @@ contract Pool is Ownable {
         _;
     }
 
-    /// @notice Pay an approved claim, capped at MAX_CLAIM_SHARE_BPS of the pool.
-    /// @return paid What was actually sent (less than `requested` if the cap applied).
-    function payClaim(address to, uint256 requested) external onlyClaims returns (uint256 paid) {
-        uint256 cap = availableBalance() * MAX_CLAIM_SHARE_BPS / 10_000;
-        paid = requested < cap ? requested : cap;
-        epochPayouts[currentEpoch()] += paid;
-        emit PaidOut(to, requested, paid);
-        stablecoin.safeTransfer(to, paid);
+    /// @notice What each claim in a payout batch should receive. Claims approved in the same
+    ///         week are paid together so they share the pool fairly:
+    ///         1. Each claim is capped at MAX_CLAIM_SHARE_BPS of the available money, so one huge
+    ///            claim can't drain everyone's money.
+    ///         2. If the capped claims add up to more than the pool has, every claim gets the
+    ///            *same percentage*. In a hailstorm, 100 victims each get e.g. 60% rather than
+    ///            the first 60 getting 100% and the rest nothing.
+    /// @dev All shares are worked out from one snapshot of the balance, so the order of claims
+    ///      in the batch doesn't matter. Rounding is down, so the total never exceeds the pool.
+    function quoteBatch(uint256[] calldata requested) external view returns (uint256[] memory paid) {
+        uint256 available = availableBalance();
+        uint256 cap = available * MAX_CLAIM_SHARE_BPS / 10_000;
+        paid = new uint256[](requested.length);
+        uint256 total = 0;
+        for (uint256 i; i < requested.length; i++) {
+            paid[i] = requested[i] < cap ? requested[i] : cap;
+            total += paid[i];
+        }
+        if (total > available) {
+            for (uint256 i; i < paid.length; i++) {
+                paid[i] = paid[i] * available / total;
+            }
+        }
+    }
+
+    /// @notice Pay out part of an approved claim. The amount comes from `quoteBatch`.
+    function payClaim(address to, uint256 amount) external onlyClaims {
+        if (amount > availableBalance()) revert InsufficientFunds();
+        epochPayouts[currentEpoch()] += amount;
+        emit PaidOut(to, amount, amount);
+        stablecoin.safeTransfer(to, amount);
     }
 
     /// @notice Pay a juror their reward for voting with the majority. Pays whatever is left
