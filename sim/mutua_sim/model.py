@@ -68,10 +68,13 @@ class Results:
     payouts_received: np.ndarray
     juror_earnings: np.ndarray
     yearly: dict[str, np.ndarray] = field(default_factory=dict)  # name -> array[years]
-    # One entry per approved genuine claim: share of the damage actually paid, and whether
-    # it happened in a hailstorm month.
+    # One entry per genuine accident: share of the damage actually paid (0 if the victim
+    # decided not to file, or the claim was wrongly denied), and whether it happened in a
+    # hailstorm month. Counting non-filers matters: if the pool is nearly empty, victims stop
+    # filing, and looking only at filed claims would hide them.
     claim_paid_fraction: np.ndarray = field(default_factory=lambda: np.zeros(0))
     claim_in_catastrophe: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
+    claim_filed: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=bool))
 
     def by_type(self, values: np.ndarray) -> dict[str, float]:
         """Mean of a per-driver array for each driver type."""
@@ -127,6 +130,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
     yearly = {k: np.zeros(w.years) for k in yearly_keys}
     paid_fraction: list[float] = []
     in_catastrophe: list[bool] = []
+    filed: list[bool] = []
 
     for year in range(w.years):
         score = np.ones(n)
@@ -165,6 +169,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                 if genuine:
                     paid_fraction.append(paid / amount)
                     in_catastrophe.append(_cat)
+                    filed.append(True)
                 score[i] = max(0.0, score[i] - claim_penalty(True, at_fault_verdict, paid, car_value[i], p))
 
             claimants = np.flatnonzero(crashed | fake)
@@ -185,6 +190,9 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                     if payout <= refund_loss + premium_rise:
                         y["claims_suppressed"] += 1
                         y["suppressed_value"] += amount
+                        paid_fraction.append(0.0)
+                        in_catastrophe.append(month == catastrophe_month)
+                        filed.append(False)
                         continue
 
                 y["claims_filed"] += 1
@@ -219,6 +227,10 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                     _record_payout(i, amount, paid, genuine, at_fault_verdict)
                 else:
                     y["genuine_denied"] += genuine
+                    if genuine:  # wrongly denied: the victim got nothing
+                        paid_fraction.append(0.0)
+                        in_catastrophe.append(month == catastrophe_month)
+                        filed.append(True)
                     score[i] = max(0.0, score[i] - claim_penalty(False, at_fault_verdict, 0.0, car_value[i], p))
 
                 gains = juror_settlement(votes, approved, p)
@@ -263,6 +275,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         yearly=yearly,
         claim_paid_fraction=np.array(paid_fraction),
         claim_in_catastrophe=np.array(in_catastrophe, dtype=bool),
+        claim_filed=np.array(filed, dtype=bool),
     )
 
 
