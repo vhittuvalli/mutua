@@ -144,9 +144,10 @@ contract JuryTest is Test {
         _nextBlock(keccak256("seed"));
         claims.selectJury(id);
 
-        (address[] memory jury,, uint64 votingEnds,) = claims.getJury(id);
+        (address[] memory jury,, uint64 commitEnds, uint64 revealEnds,) = claims.getJury(id);
         assertEq(jury.length, 5);
-        assertEq(votingEnds, vm.getBlockTimestamp() + 3 days);
+        assertEq(commitEnds, vm.getBlockTimestamp() + 2 days);
+        assertEq(revealEnds, vm.getBlockTimestamp() + 3 days);
         assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Voting));
 
         for (uint256 i; i < jury.length; i++) {
@@ -166,13 +167,13 @@ contract JuryTest is Test {
         uint256 id = _fileAliceClaim();
         _nextBlock(keccak256("seed A"));
         claims.selectJury(id);
-        (address[] memory juryA,,,) = claims.getJury(id);
+        (address[] memory juryA,,,,) = claims.getJury(id);
 
         vm.revertToState(snap);
         id = _fileAliceClaim();
         _nextBlock(keccak256("seed B"));
         claims.selectJury(id);
-        (address[] memory juryB,,,) = claims.getJury(id);
+        (address[] memory juryB,,,,) = claims.getJury(id);
 
         assertTrue(keccak256(abi.encode(juryA)) != keccak256(abi.encode(juryB)));
     }
@@ -233,14 +234,14 @@ contract JuryTest is Test {
         vm.roll(vm.getBlockNumber() + 300); // >256 blocks later: hash unreadable
 
         claims.selectJury(id);
-        (address[] memory jury, uint64 seedBlock,,) = claims.getJury(id);
+        (address[] memory jury, uint64 seedBlock,,,) = claims.getJury(id);
         assertEq(jury.length, 0);
         assertEq(seedBlock, vm.getBlockNumber());
         assertEq(uint8(claims.getClaim(id).status), uint8(Claims.Status.Pending));
 
         _nextBlock(keccak256("fresh seed"));
         claims.selectJury(id);
-        (jury,,,) = claims.getJury(id);
+        (jury,,,,) = claims.getJury(id);
         assertEq(jury.length, 5);
     }
 
@@ -249,7 +250,7 @@ contract JuryTest is Test {
         uint256 id = _fileAliceClaim();
         _nextBlock(keccak256("seed"));
         claims.selectJury(id);
-        (address[] memory jury,,,) = claims.getJury(id);
+        (address[] memory jury,,,,) = claims.getJury(id);
 
         vm.prank(jury[0]);
         vm.expectRevert(Claims.JurorBusy.selector);
@@ -264,25 +265,66 @@ contract JuryTest is Test {
         id = _fileAliceClaim();
         _nextBlock(keccak256("seed"));
         claims.selectJury(id);
-        (jury,,,) = claims.getJury(id);
+        (jury,,,,) = claims.getJury(id);
     }
 
-    /// Jurors 0..n-1 each cast the given vote.
+    function _salt(address juror) internal pure returns (bytes32) {
+        return keccak256(abi.encode("salt", juror));
+    }
+
+    function _commit(uint256 id, address juror, bool approve, bool fault) internal {
+        (,,,, uint32 round) = claims.getJury(id);
+        bytes32 c = claims.commitmentFor(id, round, juror, approve, fault, _salt(juror));
+        vm.prank(juror);
+        claims.commitVote(id, c);
+    }
+
+    function _reveal(uint256 id, address juror, bool approve, bool fault) internal {
+        vm.prank(juror);
+        claims.revealVote(id, approve, fault, _salt(juror));
+    }
+
+    /// Skip to the end of the commit phase, when reveals open.
+    function _toRevealPhase(uint256 id) internal {
+        (,, uint64 commitEnds,,) = claims.getJury(id);
+        vm.warp(commitEnds);
+    }
+
+    /// Jurors 0..n-1 commit, then reveal, the given votes. If not everyone committed, reveals
+    /// only open after the commit phase, so the clock is moved forward.
     function _votes(uint256 id, address[] memory jury, bool[5] memory approve, bool[5] memory fault, uint256 n)
         internal
     {
         for (uint256 i; i < n; i++) {
-            vm.prank(jury[i]);
-            claims.vote(id, approve[i], fault[i]);
+            _commit(id, jury[i], approve[i], fault[i]);
+        }
+        if (n < 5) _toRevealPhase(id);
+        for (uint256 i; i < n; i++) {
+            _reveal(id, jury[i], approve[i], fault[i]);
         }
     }
 
-    function test_VoteIsRecorded() public {
+    function test_CommitHidesTheVote() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
         vm.expectEmit(address(claims));
+        emit Claims.VoteCommitted(id, jury[0]);
+        _commit(id, jury[0], true, false);
+
+        Claims.Ballot memory b = claims.getBallot(id, 0, jury[0]);
+        assertTrue(b.commitment != bytes32(0));
+        assertFalse(b.voted); // nothing counted or visible yet
+        (uint8 yes, uint8 no,) = claims.getTally(id);
+        assertEq(yes + no, 0);
+    }
+
+    function test_RevealCountsTheVote() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _commit(id, jury[0], true, false);
+        _toRevealPhase(id);
+
+        vm.expectEmit(address(claims));
         emit Claims.VoteCast(id, jury[0], true, false);
-        vm.prank(jury[0]);
-        claims.vote(id, true, false);
+        _reveal(id, jury[0], true, false);
 
         Claims.Ballot memory b = claims.getBallot(id, 0, jury[0]);
         assertTrue(b.voted);
@@ -294,7 +336,36 @@ contract JuryTest is Test {
         assertEq(fault, 0);
     }
 
-    function test_RevertWhen_NonJurorVotes() public {
+    function test_RevealOpensEarlyOnceEveryoneCommitted() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        for (uint256 i; i < 5; i++) {
+            _commit(id, jury[i], true, false);
+        }
+        _reveal(id, jury[0], true, false); // still inside the commit window
+        assertTrue(claims.getBallot(id, 0, jury[0]).voted);
+    }
+
+    function test_RevertWhen_RevealingBeforeEveryoneCommitted() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _commit(id, jury[0], true, false);
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.RevealNotOpen.selector);
+        claims.revealVote(id, true, false, _salt(jury[0]));
+    }
+
+    function test_RevertWhen_RevealDoesNotMatchCommit() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _commit(id, jury[0], true, false);
+        _toRevealPhase(id);
+        vm.startPrank(jury[0]);
+        vm.expectRevert(Claims.WrongReveal.selector); // changed their mind
+        claims.revealVote(id, false, false, _salt(jury[0]));
+        vm.expectRevert(Claims.WrongReveal.selector); // wrong secret
+        claims.revealVote(id, true, false, bytes32("guess"));
+        vm.stopPrank();
+    }
+
+    function test_RevertWhen_NonJurorCommits() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
         // Find a registered juror who wasn't picked (8 registered, 5 picked, alice excluded).
         address outsider;
@@ -307,39 +378,85 @@ contract JuryTest is Test {
         }
         vm.prank(outsider);
         vm.expectRevert(Claims.NotOnJury.selector);
-        claims.vote(id, true, false);
+        claims.commitVote(id, bytes32("x"));
     }
 
-    function test_RevertWhen_ClaimantVotesOnOwnClaim() public {
+    function test_RevertWhen_ClaimantCommitsOnOwnClaim() public {
         (uint256 id,) = _claimInVoting();
         vm.prank(alice);
         vm.expectRevert(Claims.NotOnJury.selector);
-        claims.vote(id, true, false);
+        claims.commitVote(id, bytes32("x"));
     }
 
-    function test_RevertWhen_VotingTwice() public {
+    function test_RevertWhen_CommittingTwice() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
-        vm.startPrank(jury[0]);
-        claims.vote(id, true, false);
+        _commit(id, jury[0], true, false);
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.AlreadyCommitted.selector);
+        claims.commitVote(id, bytes32("x"));
+    }
+
+    function test_RevertWhen_RevealingTwice() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _commit(id, jury[0], true, false);
+        _toRevealPhase(id);
+        _reveal(id, jury[0], true, false);
+        vm.prank(jury[0]);
         vm.expectRevert(Claims.AlreadyVoted.selector);
-        claims.vote(id, false, false);
-        vm.stopPrank();
+        claims.revealVote(id, true, false, _salt(jury[0]));
     }
 
-    function test_RevertWhen_VotingAfterDeadline() public {
+    function test_RevertWhen_RevealingWithoutCommit() public {
         (uint256 id, address[] memory jury) = _claimInVoting();
+        _toRevealPhase(id);
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.NotCommitted.selector);
+        claims.revealVote(id, true, false, _salt(jury[0]));
+    }
+
+    function test_RevertWhen_EmptyCommitment() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.EmptyCommitment.selector);
+        claims.commitVote(id, bytes32(0));
+    }
+
+    function test_RevertWhen_CommittingAfterCommitPhase() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _toRevealPhase(id);
+        vm.prank(jury[0]);
+        vm.expectRevert(Claims.CommitClosed.selector);
+        claims.commitVote(id, bytes32("x"));
+    }
+
+    function test_RevertWhen_RevealingAfterRevealPhase() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        _commit(id, jury[0], true, false);
         vm.warp(vm.getBlockTimestamp() + 3 days);
         vm.prank(jury[0]);
-        vm.expectRevert(Claims.VotingClosed.selector);
-        claims.vote(id, true, false);
+        vm.expectRevert(Claims.RevealClosed.selector);
+        claims.revealVote(id, true, false, _salt(jury[0]));
     }
 
-    function test_RevertWhen_VotingBeforeJurySelected() public {
+    function test_CommittedButNotRevealedIsSlashedAsNoShow() public {
+        (uint256 id, address[] memory jury) = _claimInVoting();
+        for (uint256 i; i < 5; i++) {
+            _commit(id, jury[i], true, false);
+        }
+        for (uint256 i; i < 4; i++) {
+            _reveal(id, jury[i], true, false); // jury[4] never reveals
+        }
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        claims.resolve(id);
+        assertEq(claims.stakeOf(jury[4]), STAKE - 10e6);
+    }
+
+    function test_RevertWhen_CommittingBeforeJurySelected() public {
         _registerAll();
         uint256 id = _fileAliceClaim();
         vm.prank(members[1]);
         vm.expectRevert(Claims.NotVoting.selector);
-        claims.vote(id, true, false);
+        claims.commitVote(id, bytes32("x"));
     }
 
     // ---------------------------- resolution -----------------------------
@@ -483,7 +600,7 @@ contract JuryTest is Test {
         // A new jury is drawn for round 1 and can decide the claim.
         _nextBlock(keccak256("round 1 seed"));
         claims.selectJury(id);
-        (address[] memory jury2,,, uint32 round) = claims.getJury(id);
+        (address[] memory jury2,,,, uint32 round) = claims.getJury(id);
         assertEq(round, 1);
         _votes(id, jury2, [true, true, true, true, true], [false, false, false, false, false], 5);
         claims.resolve(id);
@@ -507,7 +624,7 @@ contract JuryTest is Test {
         }
         vm.prank(jury[2]);
         vm.expectRevert(Claims.NotVoting.selector);
-        claims.vote(id, true, false);
+        claims.commitVote(id, bytes32("x"));
     }
 
     function test_RevertWhen_WithdrawingDecidedClaim() public {
