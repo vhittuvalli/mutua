@@ -70,7 +70,7 @@ contract Pool is Ownable {
     /// @notice When epoch 0 started.
     uint64 public immutable startTime;
 
-    /// @notice epoch => member => premiums paid during that epoch.
+    /// @notice epoch => member => premiums for coverage months that fall in that epoch.
     mapping(uint256 => mapping(address => uint256)) public premiumsIn;
     /// @notice epoch => member => safety points lost (score = MAX_SCORE - penalty).
     mapping(uint256 => mapping(address => uint256)) public penaltyOf;
@@ -350,7 +350,12 @@ contract Pool is Ownable {
     }
 
     function currentEpoch() public view returns (uint256) {
-        return (block.timestamp - startTime) / EPOCH_LENGTH;
+        return epochAt(block.timestamp);
+    }
+
+    /// @notice Which policy year timestamp `t` falls in.
+    function epochAt(uint256 t) public view returns (uint256) {
+        return (t - startTime) / EPOCH_LENGTH;
     }
 
     /// @notice A member's safety score for an epoch, from 0 to MAX_SCORE (100%).
@@ -397,10 +402,17 @@ contract Pool is Ownable {
         m.paidUntil = SafeCast.toUint64(start + months * PERIOD);
         m.totalPaid += amount;
 
-        uint256 epoch = currentEpoch();
-        premiumsIn[epoch][msg.sender] += amount;
-        epochPremiums[epoch] += amount;
-        totalWeight[epoch] += amount * safetyScore(epoch, msg.sender);
+        // "Earned premium": each month's payment counts toward the year that month of coverage
+        // falls in, not the year it was paid. Otherwise someone could prepay 12 months on the
+        // last day of a year and claim a share of that year's refund for coverage they mostly
+        // get next year.
+        uint256 perMonth = amount / months;
+        for (uint256 k; k < months; k++) {
+            uint256 epoch = epochAt(start + k * PERIOD);
+            premiumsIn[epoch][msg.sender] += perMonth;
+            epochPremiums[epoch] += perMonth;
+            totalWeight[epoch] += perMonth * safetyScore(epoch, msg.sender);
+        }
 
         emit PremiumPaid(msg.sender, months, amount, m.paidUntil);
         // Interaction last (checks-effects-interactions).
