@@ -21,7 +21,7 @@ contract PoolTest is Test {
 
     function setUp() public {
         usdc = new MockUSDC();
-        pool = new Pool(IERC20(address(usdc)), PREMIUM);
+        pool = new Pool(IERC20(address(usdc)), PREMIUM, 0);
 
         // Give each driver $10k of test money and approve the pool to pull premiums.
         address[2] memory drivers = [alice, bob];
@@ -41,12 +41,12 @@ contract PoolTest is Test {
 
     function test_RevertWhen_ZeroStablecoin() public {
         vm.expectRevert(Pool.ZeroAddress.selector);
-        new Pool(IERC20(address(0)), PREMIUM);
+        new Pool(IERC20(address(0)), PREMIUM, 0);
     }
 
     function test_RevertWhen_ZeroPremium() public {
         vm.expectRevert(Pool.ZeroPremium.selector);
-        new Pool(IERC20(address(usdc)), 0);
+        new Pool(IERC20(address(usdc)), 0, 0);
     }
 
     // ------------------------------ join -------------------------------
@@ -245,24 +245,90 @@ contract PoolTest is Test {
 
     // ------------------------------ admin ------------------------------
 
-    function test_OwnerCanChangePremiumForFuturePayments() public {
+    function test_OwnerCanChangePricingForFuturePayments() public {
         _joinAlice();
-        pool.setMonthlyPremium(150e6);
+        pool.setPricing(150e6, 0);
 
         vm.prank(alice);
         pool.payPremium(1);
         assertEq(pool.getMember(alice).totalPaid, PREMIUM + 150e6);
     }
 
-    function test_RevertWhen_NonOwnerChangesPremium() public {
+    function test_RevertWhen_NonOwnerChangesPricing() public {
         vm.prank(alice);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
-        pool.setMonthlyPremium(1);
+        pool.setPricing(1, 0);
     }
 
-    function test_RevertWhen_PremiumSetToZero() public {
+    function test_RevertWhen_PricingAllZero() public {
         vm.expectRevert(Pool.ZeroPremium.selector);
-        pool.setMonthlyPremium(0);
+        pool.setPricing(0, 0);
+    }
+
+    function test_RevertWhen_ValueRateTooHigh() public {
+        vm.expectRevert(Pool.ValueRateTooHigh.selector);
+        pool.setPricing(0, 101);
+    }
+
+    // ------------------------------ pricing ------------------------------
+
+    function test_PremiumGrowsWithCarValue() public {
+        pool.setPricing(40e6, 30); // $40 + 0.3% of value per month
+        assertEq(pool.quotePremium(20_000e6, 10_000), 100e6); // $40 + $60
+        assertEq(pool.quotePremium(60_000e6, 10_000), 220e6); // $40 + $180
+
+        _joinAlice(); // $18,000 Accord: $40 + $54
+        assertEq(pool.getMember(alice).totalPaid, 94e6);
+    }
+
+    /// The stage 6 loophole: inflating your car's value made claims look small, so you lost less
+    /// safety score. Now a higher declared value means a higher premium every month.
+    function test_InflatingCarValueCostsMore() public {
+        pool.setPricing(40e6, 30);
+        vm.prank(alice);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 18_000e6);
+        vm.prank(bob);
+        pool.join(BOB_VIN, "Honda", "Accord", 2019, 180_000e6); // same car, value claimed 10x
+        assertEq(pool.premiumFor(alice), 94e6);
+        assertEq(pool.premiumFor(bob), 580e6);
+    }
+
+    function test_RevertWhen_PremiumRoundsToZero() public {
+        pool.setPricing(0, 1); // 0.01% of value, no base
+        vm.prank(alice);
+        vm.expectRevert(Pool.ZeroPremium.selector);
+        pool.join(ALICE_VIN, "Honda", "Accord", 2019, 1); // worth 1 unit -> premium 0
+    }
+
+    function test_NewMemberPaysNeutralRate() public {
+        _joinAlice();
+        assertEq(pool.historyMultiplierBps(alice), 10_000);
+    }
+
+    function test_PerfectYearEarnsDiscount() public {
+        _joinAlice();
+        vm.warp(vm.getBlockTimestamp() + 360 days); // year 0 over, no claims
+        assertEq(pool.historyMultiplierBps(alice), 9_000);
+        assertEq(pool.premiumFor(alice), 90e6);
+    }
+
+    function test_BadYearCostsMore() public {
+        address claimsAddr = makeAddr("claims");
+        pool.setClaimsContract(claimsAddr);
+        _joinAlice();
+        vm.prank(claimsAddr);
+        pool.recordClaimOutcome(alice, false, false, 0); // denied: score 50%
+        vm.warp(vm.getBlockTimestamp() + 360 days);
+
+        // 0.9 + 0.6 x 0.5 = 1.2x
+        assertEq(pool.historyMultiplierBps(alice), 12_000);
+        assertEq(pool.premiumFor(alice), 120e6);
+    }
+
+    function test_HistoryOnlyLooksBackOneYear() public {
+        _joinAlice();
+        vm.warp(vm.getBlockTimestamp() + 720 days); // skipped year 1 entirely
+        assertEq(pool.historyMultiplierBps(alice), 10_000);
     }
 
     // ------------------------- coverage history ------------------------

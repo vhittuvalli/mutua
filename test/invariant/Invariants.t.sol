@@ -20,7 +20,7 @@ contract InvariantsTest is Test {
     function setUp() public {
         vm.warp(1_767_225_600);
         usdc = new MockUSDC();
-        pool = new Pool(IERC20(address(usdc)), 100e6);
+        pool = new Pool(IERC20(address(usdc)), 100e6, 0);
         claims = new Claims(pool);
         pool.setClaimsContract(address(claims));
 
