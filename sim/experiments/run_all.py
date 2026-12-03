@@ -3,7 +3,7 @@
     cd sim && python -m experiments.run_all
 """
 
-from experiments import fraud_ring, juror_pay, pricing, refund_formulas, solvency
+from experiments import denied_penalty, fraud_ring, juror_pay, pricing, refund_formulas, solvency
 
 if __name__ == "__main__":
     for name, module in [
@@ -12,6 +12,7 @@ if __name__ == "__main__":
         ("3 juror pay", juror_pay),
         ("4 fraud rings", fraud_ring),
         ("5 pricing", pricing),
+        ("6 denied-claim penalty", denied_penalty),
     ]:
         print(f"Experiment {name}...", flush=True)
         if hasattr(module, "part_a"):

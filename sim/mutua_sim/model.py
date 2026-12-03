@@ -130,6 +130,10 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         "premiums", "payouts", "juror_rewards", "refund_pot", "end_balance",
         "claims_filed", "claims_suppressed", "suppressed_value", "fake_filed", "fake_approved",
         "genuine_denied", "shortfall", "catastrophe", "bonds_to_jurors", "bonds_to_pool",
+        "fake_paid", "fake_bonds_lost", "genuine_bonds_lost",
+        # What the denied-claim safety penalty cost claimants: refund lost this year plus the
+        # premium increase next year (bond excluded), for honest vs fake claims.
+        "wrongful_denial_penalty_cost", "fake_denial_penalty_cost",
     ]  # fmt: skip
     yearly = {k: np.zeros(w.years) for k in yearly_keys}
     paid_fraction: list[float] = []
@@ -145,6 +149,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
         catastrophe_month = rng.integers(12) if rng.random() < w.catastrophe_prob else -1
         yearly["catastrophe"][year] = catastrophe_month >= 0
         y = {k: 0.0 for k in yearly_keys}
+        denials: list[tuple[int, float, bool]] = []  # (driver, score points lost, genuine)
 
         for month in range(12):
             # Everyone pays this month's premium.
@@ -169,6 +174,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
 
             def _record_payout(i, amount, paid, genuine, at_fault_verdict, _y=y, _cat=month == catastrophe_month):
                 payouts_received[i] += paid
+                _y["fake_paid"] += 0.0 if genuine else paid
                 _y["shortfall"] += amount - paid if genuine else 0.0
                 _y["fake_approved"] += not genuine
                 if genuine:
@@ -239,7 +245,9 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                         paid_fraction.append(0.0)
                         in_catastrophe.append(month == catastrophe_month)
                         filed.append(True)
+                    before = score[i]
                     score[i] = max(0.0, score[i] - claim_penalty(False, at_fault_verdict, 0.0, car_value[i], p))
+                    denials.append((i, before - score[i], genuine))
 
                 # Denied: the claimant's bond is split between the deny-voters and the pool.
                 bonus = 0.0
@@ -247,6 +255,7 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
                     bond = claimant_bond(amount, p)
                     bonus = bond_to_jurors(amount, p)
                     bonds_lost[i] += bond
+                    y["genuine_bonds_lost" if genuine else "fake_bonds_lost"] += bond
                     balance += bond - bonus
                     y["bonds_to_jurors"] += bonus
                     y["bonds_to_pool"] += bond - bonus
@@ -274,6 +283,16 @@ def simulate(p: Params = Params(), w: World = World()) -> Results:
 
         total_weight = (year_premiums * score_weight(score, p, claim_free)).sum()
         refund_rate_est = pot / total_weight if total_weight > 0 else 0.0
+
+        # Cost of each denied-claim penalty: compare with the score the claimant would have had
+        # without it (this year's refund, and next year's premium multiplier).
+        for i, points, genuine in denials:
+            s, s_cf = score[i], min(1.0, score[i] + points)
+            w_actual, w_cf = score_weight(np.array([s, s_cf]), p, np.array([False, False]))
+            refund_lost = refund_rate_est * year_premiums[i] * (w_cf - w_actual)
+            base = p.base_premium + car_value[i] * p.value_rate
+            premium_rise = 12 * base * (history_multiplier(s, p) - history_multiplier(s_cf, p))
+            y["wrongful_denial_penalty_cost" if genuine else "fake_denial_penalty_cost"] += refund_lost + premium_rise
         premiums_paid += year_premiums
         refunds_received += paid_refunds
         last_score = list(score)
