@@ -93,12 +93,14 @@ contract SafetyTest is Test {
 
     function test_DeniedClaimPenalty() public {
         _outcome(alice, false, false, 0);
-        assertEq(pool.safetyScore(0, alice), 5_000);
+        assertEq(pool.safetyScore(0, alice), 7_500);
+        assertEq(pool.totalWeight(0), _sumWeights(0));
     }
 
     function test_PenaltiesStackAndFloorAtZero() public {
         _outcome(alice, true, true, CAR_VALUE); // -70%
-        _outcome(alice, false, false, 0); // -50%, but only 30% left
+        vm.prank(oracle);
+        pool.reportDriving(alice, 5_000); // -50%, but only 30% left
         assertEq(pool.safetyScore(0, alice), 0);
         assertEq(pool.refundWeight(0, alice), 0);
     }
@@ -211,7 +213,8 @@ contract SafetyTest is Test {
 
     /// Squared weighting: a 50% driver gets a quarter of a perfect driver's share, not half.
     function test_HalfScoreGetsQuarterShare() public {
-        _outcome(carol, false, false, 0); // denied claim: 50%
+        vm.prank(oracle);
+        pool.reportDriving(carol, 5_000); // 50%
         _endYear();
         uint256 a = _claim(alice);
         uint256 c = _claim(carol);
@@ -230,8 +233,8 @@ contract SafetyTest is Test {
     }
 
     function test_ZeroScoreGetsNothing() public {
-        _outcome(carol, false, false, 0);
-        _outcome(carol, false, false, 0); // 0%
+        vm.prank(oracle);
+        pool.reportDriving(carol, 10_000); // 0%
         _endYear();
         vm.prank(carol);
         vm.expectRevert(Pool.NothingToRefund.selector);

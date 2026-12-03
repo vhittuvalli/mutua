@@ -37,7 +37,11 @@ contract Pool is Ownable {
     uint256 public constant SIZE_PENALTY_NOT_AT_FAULT = 2_000; // up to +20%
     uint256 public constant PENALTY_AT_FAULT = 3_000; // 30%
     uint256 public constant SIZE_PENALTY_AT_FAULT = 4_000; // up to +40%
-    uint256 public constant PENALTY_DENIED = 5_000; // 50%: the jury judged it not genuine
+    /// @dev Score penalty for a denied claim. The claimant bond does most of the deterring
+    ///      (experiment 6: a fake loses ~$710 even with no penalty); 25% keeps a caught fraudster's
+    ///      premium going up, at half the cost to honest claimants who are wrongly denied (~$71
+    ///      each, vs ~$135 at the original 50%).
+    uint256 public constant PENALTY_DENIED = 2_500; // 25%
     /// @notice Share of a year's surplus (premiums - payouts) returned to members. The rest
     ///         stays in the pool as a reserve for bad years.
     uint256 public constant REFUND_SHARE_BPS = 5_000; // 50%
@@ -322,7 +326,7 @@ contract Pool is Ownable {
                 ? PENALTY_AT_FAULT + SIZE_PENALTY_AT_FAULT * sizeShare / MAX_SCORE
                 : PENALTY_NOT_AT_FAULT + SIZE_PENALTY_NOT_AT_FAULT * sizeShare / MAX_SCORE;
         }
-        _addPenalty(member, points);
+        if (points > 0) _addPenalty(member, points);
     }
 
     // ------------------------------------------------------------------
@@ -335,7 +339,7 @@ contract Pool is Ownable {
     function reportDriving(address member, uint256 points) external {
         if (msg.sender != drivingOracle) revert OnlyOracle();
         if (points == 0 || points > MAX_SCORE) revert InvalidPenalty();
-        _addPenalty(member, points);
+        if (points > 0) _addPenalty(member, points);
     }
 
     // ------------------------------------------------------------------

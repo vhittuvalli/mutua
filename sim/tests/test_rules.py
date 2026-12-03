@@ -50,7 +50,7 @@ def test_history_multiplier_matches_contract():
         (True, False, 0, 20_000, 0.90),  # test_SmallNotAtFaultClaim
         (True, False, 10_000, 20_000, 0.80),  # test_NotAtFaultPenaltyGrowsWithSize
         (True, True, 20_000, 20_000, 0.30),  # test_AtFaultWriteOff
-        (False, False, 0, 20_000, 0.50),  # test_DeniedClaimPenalty
+        (False, False, 0, 20_000, 0.75),  # test_DeniedClaimPenalty
         (True, False, 500, 20_000, 0.895),  # worked example: Bob
         (True, True, 1_000, 10_000, 0.66),  # worked example: Carol
     ],
@@ -62,7 +62,7 @@ def test_penalties_match_contract(approved, at_fault, paid, value, expected_scor
 
 def test_penalties_floor_at_zero():
     s = apply_penalty(1.0, claim_penalty(True, True, 20_000, 20_000, P))
-    s = apply_penalty(s, claim_penalty(False, False, 0, 20_000, P))
+    s = apply_penalty(s, 0.5)  # e.g. driving data
     assert s == 0.0
 
 

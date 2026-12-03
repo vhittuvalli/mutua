@@ -42,7 +42,7 @@ class Params:
     size_penalty_not_at_fault: float = 0.20
     penalty_at_fault: float = 0.30
     size_penalty_at_fault: float = 0.40
-    penalty_denied: float = 0.50
+    penalty_denied: float = 0.25  # lowered from 0.5: the bond does most of the deterring (exp. 6)
 
     # Refund weighting. "squared" is what the contract does (Pool.refundWeight, stage 7b); the
     # others are alternatives the simulation compares (see experiments/refund_formulas.py).
