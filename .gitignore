@@ -22,3 +22,6 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# Local (anvil) deployments
+deployments/31337*
