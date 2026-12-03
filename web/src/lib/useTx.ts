@@ -8,7 +8,7 @@ import {
   UserRejectedRequestError,
   type Hash,
 } from "viem";
-import { useConnection, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
+import { useBlock, useConnection, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
 import { chain } from "./wagmi";
 
 export type TxState = {
@@ -35,9 +35,21 @@ export function errorMessage(e: unknown): string {
  * mined, then refreshes every on-chain read on the page.
  */
 export function useTx() {
-  const { mutateAsync: write } = useWriteContract();
+  const { mutateAsync } = useWriteContract();
   const client = usePublicClient({ chainId: chain.id });
-  const { chainId } = useConnection();
+  const { address, chainId } = useConnection();
+
+  /**
+   * Simulate first, then send. A call the contract would reject fails here with its custom
+   * error (e.g. NotCoveredAtAccident), instead of the wallet guessing at gas for a doomed
+   * transaction.
+   */
+  const write = (async (params, options) => {
+    await client!.simulateContract({ ...params, account: address } as Parameters<
+      NonNullable<typeof client>["simulateContract"]
+    >[0]);
+    return mutateAsync(params, options);
+  }) as typeof mutateAsync;
   const { mutateAsync: switchChain } = useSwitchChain();
   const queryClient = useQueryClient();
   const [tx, setTx] = useState<TxState>({ status: "idle" });
@@ -66,12 +78,24 @@ export function useTx() {
   return { write, run, tx, busy };
 }
 
-/** Current unix time in seconds, ticking every 15s. Browser-only (see ClientOnly). */
+/**
+ * Current time in unix seconds, as the chain sees it: the latest block's timestamp (what the
+ * contracts compare deadlines against), advanced by the browser clock between refreshes.
+ * Browser-only (see ClientOnly).
+ */
 export function useNow(): number {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  const { data: block } = useBlock({ chainId: chain.id, query: { refetchInterval: 12_000 } });
+  const [wall, setWall] = useState(() => Date.now());
   useEffect(() => {
-    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 15_000);
+    const id = setInterval(() => setWall(Date.now()), 15_000);
     return () => clearInterval(id);
   }, []);
-  return now;
+  const [fetchedAt, setFetchedAt] = useState(wall);
+  const [seen, setSeen] = useState<bigint | undefined>(undefined);
+  if (block && block.timestamp !== seen) {
+    setSeen(block.timestamp); // adjust state during render when the block changes (React-endorsed pattern)
+    setFetchedAt(wall);
+  }
+  if (!block) return Math.floor(wall / 1000);
+  return Number(block.timestamp) + Math.max(0, Math.floor((wall - fetchedAt) / 1000));
 }

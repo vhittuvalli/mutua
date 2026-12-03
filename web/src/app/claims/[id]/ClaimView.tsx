@@ -72,7 +72,13 @@ export function ClaimView() {
           <Row label="Accident">{date(claim.accidentTime)}</Row>
           <Row label="Filed">{date(claim.filedAt)}</Row>
           <Row label="Requested">{usd(claim.amount)}</Row>
-          <Row label="Bond held">{usd(claim.bond)}</Row>
+          <Row label="Bond">
+            {status === "Pending" || status === "Voting"
+              ? `${usd(claim.bond)} held`
+              : status === "Denied"
+                ? "Paid to the deny-voters"
+                : "Returned to the claimant"}
+          </Row>
           {status === "Paid" && <Row label="Paid">{usd(claim.paidAmount)}</Row>}
           {(status === "Approved" || status === "Paid" || status === "Denied") && (
             <Row label="Jury on fault">{claim.claimantAtFault ? "Claimant at fault" : "Not at fault"}</Row>
@@ -177,7 +183,7 @@ export function ClaimView() {
             />
           )}
           {faultVotes > 0 && votesCast > 0 && <p className="mt-2 text-xs text-zinc-500">{faultVotes} of {votesCast} said the claimant caused it.</p>}
-          <TxStatus tx={tx} />
+          {status === "Voting" && <TxStatus tx={tx} />}
         </Card>
       )}
       {status !== "Voting" && <TxStatus tx={tx} />}

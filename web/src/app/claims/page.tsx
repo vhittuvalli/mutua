@@ -111,8 +111,16 @@ function FileClaim({ address }: { address: `0x${string}` }) {
   }
 
   const accident = when ? Math.floor(new Date(when).getTime() / 1000) : undefined;
+  // Mirrors Pool.wasCoveredAt: the current coverage stretch, or the one before a lapse.
+  const coveredAt = (t: number) =>
+    (Number(member.coveredSince) <= t && t < Number(member.paidUntil)) ||
+    (Number(member.prevCoveredSince) <= t && t < Number(member.prevPaidUntil));
   const errors = [
     accident !== undefined && accident > now && "The accident can't be in the future.",
+    accident !== undefined &&
+      accident <= now &&
+      !coveredAt(accident) &&
+      `You weren't covered then: your current coverage started ${date(member.coveredSince)}.`,
     accident !== undefined && now - accident > MAX_REPORT_DELAY && "Claims must be filed within 30 days of the accident.",
     amount && !amt && "Enter the repair cost in dollars, e.g. 1500.",
     amt !== null && amt > member.car.value && `Can't exceed your car's registered value (${usd(member.car.value, 0)}).`,
@@ -137,7 +145,7 @@ function FileClaim({ address }: { address: `0x${string}` }) {
     <Card title="File a claim">
       <div className="grid gap-4 md:grid-cols-3">
         <Field label="When did it happen?">
-          <input type="datetime-local" className={inputClass} value={when} onChange={(e) => setWhen(e.target.value)} />
+          <input type="datetime-local" step="1" className={inputClass} value={when} onChange={(e) => setWhen(e.target.value)} />
         </Field>
         <Field label="Amount ($)" hint={`Bond: ${bond !== undefined && amt ? usd(bond) : "10% of the claim, max $1,000"}`}>
           <input className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="1500" inputMode="decimal" />
