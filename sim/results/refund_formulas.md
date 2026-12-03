@@ -4,7 +4,7 @@
 
 | formula | safe refund/$ | average refund/$ | risky refund/$ | fraudster refund/$ | safe vs risky | accidents not claimed | unclaimed damage / yr | avg damage paid |
 |---|---|---|---|---|---|---|---|---|
-| no claims only | 17.6% | 17.2% | 15.9% | 13.8% | 1.1x | 0.0% | $0 | 95.4% |
-| linear (old contract) | 18.3% | 17.2% | 13.4% | 15.1% | 1.4x | 0.0% | $0 | 95.4% |
-| squared (contract) | 19.2% | 17.1% | 10.7% | 14.3% | 1.8x | 0.0% | $0 | 95.4% |
-| threshold 70% | 18.5% | 18.1% | 11.0% | 14.5% | 1.7x | 0.0% | $0 | 95.4% |
+| no claims only | 17.6% | 17.2% | 15.8% | 13.7% | 1.1x | 0.0% | $0 | 95.4% |
+| linear (old contract) | 18.3% | 17.2% | 13.4% | 16.1% | 1.4x | 0.0% | $0 | 95.4% |
+| squared (contract) | 19.2% | 17.1% | 10.7% | 15.3% | 1.8x | 0.0% | $0 | 95.4% |
+| threshold 70% | 18.4% | 18.1% | 11.0% | 15.4% | 1.7x | 0.0% | $0 | 95.4% |
