@@ -1,0 +1,29 @@
+{
+  "members": [
+    "0x8fc5D58eBDc2136CE94d6014AdF0C7077441B07a",
+    "0xBB18c64cc4F17e701e2A387F5911390E976f7cf5",
+    "0x12894a1c2B363042Ff23079ADC23F23cF120Bf7F",
+    "0x180d5D275B5d989C2fD01bB6ba9fE480BF227d6F",
+    "0xD7Ed953A90FA6d66b1fb8D7921420653F22B11Ce",
+    "0x53eBE0E2AAd43853E3d695D1d219F7cE82fB8CB4",
+    "0x8Ba3410C4B55919De589844d0FeEE8D7C0CEBAd6"
+  ],
+  "points": [
+    89,
+    979,
+    149,
+    483,
+    460,
+    954,
+    3258
+  ],
+  "types": [
+    "safe",
+    "average",
+    "safe",
+    "safe",
+    "safe",
+    "average",
+    "risky"
+  ]
+}

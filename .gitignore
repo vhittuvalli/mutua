@@ -25,3 +25,5 @@ __pycache__/
 
 # Local (anvil) deployments
 deployments/31337*
+# Keep only the latest run of each script
+broadcast/**/run-[0-9]*.json
