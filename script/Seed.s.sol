@@ -9,7 +9,9 @@ import {MutuaScript} from "./MutuaScript.sol";
 ///
 ///   forge script script/Seed.s.sol --rpc-url base_sepolia --broadcast
 contract Seed is MutuaScript {
-    uint256 internal constant GAS_MONEY = 0.002 ether; // plenty for a demo on Base Sepolia
+    /// Each member uses ~1M gas over the whole demo (~0.00001 ETH at Base Sepolia's ~0.01 gwei),
+    /// so this leaves a comfortable margin while fitting in a small faucet drip.
+    uint256 internal constant GAS_MONEY = 0.000015 ether;
     uint256 internal constant TEST_DOLLARS = 5_000e6;
     uint256 internal constant EXTRA_MONTHS = 2; // 3 months of coverage in total
 
