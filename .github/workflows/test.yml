@@ -56,3 +56,27 @@ jobs:
 
       - name: Run simulation tests
         run: pytest -q
+
+  demo:
+    name: Local deploy demo
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install simulation dependencies
+        run: pip install -r sim/requirements.txt
+
+      - name: Deploy, seed, file, vote, settle and report driving on anvil
+        run: ./script/local-demo.sh
