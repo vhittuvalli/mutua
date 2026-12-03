@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     "Members pool premiums in a smart contract, juries of members decide claims, and safe drivers get money back. Testnet demo on Base Sepolia.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
