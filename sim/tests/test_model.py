@@ -110,3 +110,13 @@ def test_value_pricing_charges_expensive_cars_more():
     r = simulate(Params(history_min=1.0, history_max=1.0), SMALL)
     order = np.argsort(r.car_value)
     assert (np.diff(r.premiums_paid[order]) >= -1e-9).all()
+
+
+def test_denial_penalty_cost_is_tracked():
+    """No penalty -> no penalty cost; a bigger penalty costs denied claimants more."""
+    w = World(n_drivers=1_000, years=4, mix=(0.45, 0.30, 0.10, 0.15))
+    none = simulate(Params(penalty_denied=0.0), w).yearly
+    half = simulate(Params(penalty_denied=0.5), w).yearly
+    assert none["fake_denial_penalty_cost"].sum() == 0
+    assert half["fake_denial_penalty_cost"].sum() > 0
+    assert half["fake_bonds_lost"].sum() > 0
