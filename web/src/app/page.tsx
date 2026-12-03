@@ -1,69 +1,176 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useState } from "react";
+import { useConnection, useReadContract, useReadContracts } from "wagmi";
+import { Button, Card, Field, inputClass, Notice, Row, Stat, TextLink, TxStatus } from "@/components/ui";
+import { claims, pool, usdc } from "@/lib/contracts";
+import { countdown, date, pct, usd } from "@/lib/format";
+import { useNow, useTx } from "@/lib/useTx";
+
+export default function Dashboard() {
+  const { address } = useConnection();
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold">Peer-to-peer car insurance</h1>
+        <p className="mt-2 max-w-3xl text-zinc-600 dark:text-zinc-400">
+          Members pool their premiums in a smart contract. When someone files a claim, a random jury of other
+          members decides it. At the end of the year, half of any surplus goes back to members, weighted by how
+          safely they drove.
+        </p>
+      </div>
+      <PoolStats />
+      {address ? (
+        <>
+          <Wallet address={address} />
+          <Membership address={address} />
+        </>
+      ) : (
+        <Notice>Connect a browser wallet (MetaMask, Coinbase Wallet…) on Base Sepolia to join the pool.</Notice>
+      )}
     </div>
+  );
+}
+
+function PoolStats() {
+  const { data } = useReadContracts({
+    contracts: [
+      { ...pool, functionName: "poolBalance" },
+      { ...pool, functionName: "availableBalance" },
+      { ...pool, functionName: "reservedForRefunds" },
+      { ...pool, functionName: "memberCount" },
+      { ...claims, functionName: "jurorCount" },
+      { ...claims, functionName: "claimCount" },
+    ],
+  });
+  const [balance, available, reserved, members, jurors, claimCount] = (data ?? []).map((r) => r.result);
+  return (
+    <Card title="The pool">
+      <div className="grid grid-cols-2 gap-5 sm:grid-cols-3">
+        <Stat label="Pool balance" value={usd(balance)} />
+        <Stat label="Available for claims" value={usd(available)} hint={`${usd(reserved)} reserved for refunds`} />
+        <Stat label="Members" value={members?.toString() ?? "…"} />
+        <Stat label="Jurors" value={jurors?.toString() ?? "…"} />
+        <Stat label="Claims filed" value={claimCount?.toString() ?? "…"} />
+      </div>
+    </Card>
+  );
+}
+
+function Wallet({ address }: { address: `0x${string}` }) {
+  const { data: balance } = useReadContract({ ...usdc, functionName: "balanceOf", args: [address] });
+  const { write, run, tx, busy } = useTx();
+  return (
+    <Card
+      title="Your test dollars"
+      actions={
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() =>
+            run(
+              [{ label: "Minting $1,000", send: () => write({ ...usdc, functionName: "mint", args: [address, 1_000_000_000n] }) }],
+              "Added $1,000 of mUSDC to your wallet.",
+            )
+          }
+        >
+          Get $1,000 of mUSDC
+        </Button>
+      }
+    >
+      <Stat label="mUSDC balance" value={usd(balance)} hint="Test stablecoin for this demo. Anyone can mint it." />
+      <TxStatus tx={tx} />
+    </Card>
+  );
+}
+
+function Membership({ address }: { address: `0x${string}` }) {
+  const now = useNow();
+  const { data: epoch } = useReadContract({ ...pool, functionName: "currentEpoch" });
+  const { data } = useReadContracts({
+    contracts: [
+      { ...pool, functionName: "getMember", args: [address] },
+      { ...pool, functionName: "premiumFor", args: [address] },
+      { ...pool, functionName: "historyMultiplierBps", args: [address] },
+      { ...pool, functionName: "safetyScore", args: [epoch ?? 0n, address] },
+      { ...usdc, functionName: "allowance", args: [address, pool.address] },
+    ],
+    query: { enabled: epoch !== undefined },
+  });
+  const member = data?.[0].result;
+  const premium = data?.[1].result;
+  const history = data?.[2].result;
+  const score = data?.[3].result;
+  const allowance = data?.[4].result ?? 0n;
+
+  const [months, setMonths] = useState("1");
+  const { write, run, tx, busy } = useTx();
+
+  if (!member) return <Card title="Your membership">Loading…</Card>;
+  if (!member.active) {
+    return (
+      <Card title="Your membership">
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+          You&apos;re not a member yet. <TextLink href="/join">Register your car to join →</TextLink>
+        </p>
+      </Card>
+    );
+  }
+
+  const covered = Number(member.paidUntil) > now;
+  const n = BigInt(months);
+  const cost = premium !== undefined ? premium * n : undefined;
+  const pay = () => {
+    if (cost === undefined) return;
+    const steps = [];
+    if (allowance < cost) {
+      steps.push({ label: "Approving payment", send: () => write({ ...usdc, functionName: "approve", args: [pool.address, cost] }) });
+    }
+    steps.push({ label: `Paying ${months} month(s)`, send: () => write({ ...pool, functionName: "payPremium", args: [n] }) });
+    run(steps, "Premium paid. Your coverage is extended.");
+  };
+
+  return (
+    <Card title="Your membership">
+      <div className="grid gap-6 md:grid-cols-2">
+        <div>
+          <Row label="Car">
+            {member.car.year} {member.car.make} {member.car.model}
+          </Row>
+          <Row label="Car value">{usd(member.car.value, 0)}</Row>
+          <Row label="Coverage">
+            {covered ? (
+              <span className="text-emerald-600">
+                Covered until {date(member.paidUntil)} ({countdown(member.paidUntil, now)} left)
+              </span>
+            ) : (
+              <span className="text-red-600">Lapsed since {date(member.paidUntil)}</span>
+            )}
+          </Row>
+          <Row label="Total paid">{usd(member.totalPaid)}</Row>
+        </div>
+        <div>
+          <Row label="Safety score this year">{pct(score)}</Row>
+          <Row label="Price multiplier (last year)">{history !== undefined ? `${(Number(history) / 10_000).toFixed(2)}×` : "…"}</Row>
+          <Row label="Your premium">{usd(premium)} / month</Row>
+          <div className="mt-4 flex items-end gap-2">
+            <Field label="Pay ahead">
+              <select className={inputClass} value={months} onChange={(e) => setMonths(e.target.value)}>
+                {Array.from({ length: 12 }, (_, i) => (
+                  <option key={i + 1} value={i + 1}>
+                    {i + 1} month{i ? "s" : ""}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Button onClick={pay} disabled={busy || cost === undefined}>
+              Pay {usd(cost)}
+            </Button>
+          </div>
+          <p className="mt-2 text-xs text-zinc-500">Coverage can be prepaid up to 12 months ahead.</p>
+        </div>
+      </div>
+      <TxStatus tx={tx} />
+    </Card>
   );
 }
