@@ -4,7 +4,7 @@
 
 | scheme | monthly premium (before history) | safe | average | risky | fraudster | cheap car (<$15k) | expensive car (>$30k) | max/min spread | safe net cost / yr | risky net cost / yr | refund rate |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| flat | $26.38 + 0.000% of value | 0.67 | 1.01 | 2.14 | 0.87 | 0.50 | 1.74 | 4.3x | $257 | $283 | 17.0% |
-| value only | $4.80 + 0.096% of value | 0.67 | 1.01 | 2.13 | 0.90 | 0.84 | 1.05 | 3.2x | $258 | $286 | 17.2% |
-| history only | $27.49 + 0.000% of value | 0.70 | 1.01 | 1.93 | 0.82 | 0.50 | 1.74 | 3.9x | $248 | $315 | 17.0% |
-| value + history (contract) | $5.00 + 0.100% of value | 0.70 | 1.01 | 1.92 | 0.85 | 0.84 | 1.05 | 2.8x | $249 | $318 | 17.2% |
+| flat | $26.36 + 0.000% of value | 0.67 | 1.01 | 2.14 | 0.89 | 0.50 | 1.74 | 4.3x | $257 | $283 | 17.0% |
+| value only | $4.80 + 0.096% of value | 0.67 | 1.01 | 2.13 | 0.91 | 0.84 | 1.05 | 3.2x | $258 | $286 | 17.2% |
+| history only | $27.49 + 0.000% of value | 0.69 | 1.01 | 1.92 | 0.86 | 0.50 | 1.74 | 3.9x | $248 | $315 | 16.9% |
+| value + history (contract) | $5.00 + 0.100% of value | 0.70 | 1.01 | 1.92 | 0.88 | 0.84 | 1.05 | 2.8x | $249 | $318 | 17.1% |

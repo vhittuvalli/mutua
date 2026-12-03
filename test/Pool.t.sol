@@ -313,11 +313,11 @@ contract PoolTest is Test {
     }
 
     function test_BadYearCostsMore() public {
-        address claimsAddr = makeAddr("claims");
-        pool.setClaimsContract(claimsAddr);
+        address oracle = makeAddr("oracle");
+        pool.setDrivingOracle(oracle);
         _joinAlice();
-        vm.prank(claimsAddr);
-        pool.recordClaimOutcome(alice, false, false, 0); // denied: score 50%
+        vm.prank(oracle);
+        pool.reportDriving(alice, 5_000); // score 50%
         vm.warp(vm.getBlockTimestamp() + 360 days);
 
         // 0.9 + 0.6 x 0.5 = 1.2x

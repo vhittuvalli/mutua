@@ -6,9 +6,9 @@
 |---|---|---|---|---|---|---|
 | honest juries | 0% | $-710 | $-159 | 0.6 | $0 | $322 |
 | honest juries | 10% | $-740 | $-165 | 0.6 | $29 | $322 |
-| honest juries | 25% | $-782 | $-173 | 0.6 | $71 | $322 |
-| honest juries | 50% (contract) | $-846 | $-185 | 0.6 | $135 | $322 |
+| honest juries | 25% (contract) | $-782 | $-173 | 0.6 | $71 | $322 |
+| honest juries | 50% | $-846 | $-185 | 0.6 | $135 | $322 |
 | fraud ring (20% of jurors) | 0% | $-326 | $-78 | 0.6 | $0 | $292 |
 | fraud ring (20% of jurors) | 10% | $-355 | $-83 | 0.6 | $29 | $292 |
-| fraud ring (20% of jurors) | 25% | $-396 | $-92 | 0.6 | $71 | $292 |
-| fraud ring (20% of jurors) | 50% (contract) | $-457 | $-103 | 0.6 | $135 | $292 |
+| fraud ring (20% of jurors) | 25% (contract) | $-396 | $-92 | 0.6 | $71 | $292 |
+| fraud ring (20% of jurors) | 50% | $-457 | $-103 | 0.6 | $135 | $292 |
