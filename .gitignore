@@ -27,3 +27,4 @@ __pycache__/
 deployments/31337*
 # Keep only the latest run of each script
 broadcast/**/run-[0-9]*.json
+broadcast/**/*.recovery.lock
