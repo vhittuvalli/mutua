@@ -124,3 +124,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Install Chromium for the end-to-end test
+        run: npx playwright install --with-deps chromium
+
+      - name: Sandbox end-to-end test (in-browser chain, no network)
+        run: npm run e2e:sandbox

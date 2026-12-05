@@ -10,7 +10,8 @@
     "sync": "node scripts/sync-contracts.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "e2e": "./e2e/run.sh"
+    "e2e": "./e2e/run.sh",
+    "e2e:sandbox": "./e2e/run-sandbox.sh"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.4",
