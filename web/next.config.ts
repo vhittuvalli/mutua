@@ -6,6 +6,8 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {
+    // Tevm (the sandbox's in-browser EVM) imports "fs" for a disk feature the sandbox doesn't use.
+    resolveAlias: { fs: { browser: "./src/lib/browser-fs.ts" } },
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],

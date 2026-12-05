@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import { Header, WalletButton } from "@/components/Header";
+import { FooterNote, Header, ModeSwitch, WalletButton } from "@/components/Header";
 import { ClientOnly, Providers } from "@/components/Providers";
 import "./globals.css";
 
@@ -17,7 +17,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Mutua: peer-to-peer car insurance",
   description:
-    "Members pool premiums in a smart contract, juries of members decide claims, and safe drivers get money back. Testnet demo on Base Sepolia.",
+    "Members pool premiums in a smart contract, juries of members decide claims, and safe drivers get money back. Try it in an in-browser sandbox, or live on Base Sepolia.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -28,6 +28,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <Header
             wallet={
               <ClientOnly>
+                <ModeSwitch />
                 <WalletButton />
               </ClientOnly>
             }
@@ -36,7 +37,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <ClientOnly fallback={<p className="text-sm text-zinc-500">Loading…</p>}>{children}</ClientOnly>
           </main>
           <footer className="border-t border-zinc-200 py-4 text-center text-xs text-zinc-500 dark:border-zinc-800">
-            Testnet demo on Base Sepolia. Not real insurance; mUSDC has no value.
+            <ClientOnly fallback="Not real insurance; mUSDC has no value.">
+              <FooterNote />
+            </ClientOnly>
           </footer>
         </Providers>
       </body>
