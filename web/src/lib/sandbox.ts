@@ -22,6 +22,7 @@ export const VISITOR: Address = "0x000000000000000000000000000000000000bEEF";
 const BASE_PREMIUM = 5_000_000n;
 const VALUE_RATE_BPS = 10n;
 const STARTING_MUSDC = 2_000_000_000n; // $2,000
+const BLOCK_TIME_MS = 2_000; // Base's block time
 
 /** Contract addresses follow from the deployer's nonce, so they're known before anything runs. */
 export const sandboxDeployment = {
@@ -74,6 +75,13 @@ function boot(): Promise<Request> {
 
     const codeAt = (await request({ method: "eth_getCode", params: [d.claims, "latest"] })) as Hex;
     if (codeAt === "0x") throw new Error("Sandbox setup failed: Claims isn't at its expected address.");
+
+    // Like Base, make a block every 2 seconds even when nobody transacts. Jury selection waits
+    // for the block after a claim (its hash is the random seed), and idle blocks keep the
+    // chain's clock in step with the wall clock.
+    if (typeof window !== "undefined") {
+      window.setInterval(() => void request({ method: "evm_mine", params: [] }), BLOCK_TIME_MS);
+    }
     return request;
   })();
   return booting;
