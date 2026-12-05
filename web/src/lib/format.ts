@@ -42,3 +42,10 @@ export function countdown(target: bigint | number, now: number): string {
   if (h > 0) return `${h}h ${m}m`;
   return `${m}m`;
 }
+
+/** Unix seconds as the value of an <input type="datetime-local"> (local time, to the second). */
+export function toDatetimeLocal(ts: number): string {
+  const d = new Date(ts * 1000);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 19);
+}

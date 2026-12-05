@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countdown, parseUsd, pct, usd } from "./format";
+import { countdown, parseUsd, pct, toDatetimeLocal, usd } from "./format";
 
 describe("usd", () => {
   it("formats 6-decimal amounts", () => {
@@ -31,5 +31,13 @@ describe("pct and countdown", () => {
   it("counts down", () => {
     expect(countdown(1000 + 3 * 86400 + 4 * 3600, 1000)).toBe("3d 4h");
     expect(countdown(1000 + 600, 1000)).toBe("10m");
+  });
+});
+
+describe("toDatetimeLocal", () => {
+  it("round-trips through the browser's own parsing of a datetime-local value", () => {
+    const t = 1_796_502_551;
+    expect(Math.floor(new Date(toDatetimeLocal(t)).getTime() / 1000)).toBe(t);
+    expect(toDatetimeLocal(t)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
   });
 });
