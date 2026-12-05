@@ -30,6 +30,7 @@ for (const a of [NEWBIE, ...MEMBERS]) await rpc("anvil_setBalance", [a, "0x56BC7
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
 await ctx.addInitScript(() => {
+  localStorage.setItem("mutua-mode", "live"); // the site defaults to the in-browser sandbox
   window.ethereum = {
     isMetaMask: true,
     on: () => {},
