@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
 import { AddressLink, Button, Card, Field, inputClass, Notice, StatusBadge, TextLink, TxStatus } from "@/components/ui";
 import { claims, pool, STATUS, usdc } from "@/lib/contracts";
-import { date, parseUsd, usd } from "@/lib/format";
+import { date, parseUsd, toDatetimeLocal, usd } from "@/lib/format";
 import { useNow, useTx } from "@/lib/useTx";
 
 export default function ClaimsPage() {
@@ -144,8 +144,13 @@ function FileClaim({ address }: { address: `0x${string}` }) {
   return (
     <Card title="File a claim">
       <div className="grid gap-4 md:grid-cols-3">
-        <Field label="When did it happen?">
-          <input type="datetime-local" step="1" className={inputClass} value={when} onChange={(e) => setWhen(e.target.value)} />
+        <Field label="When did it happen?" hint="Coverage is checked against the chain's clock.">
+          <div className="flex gap-2">
+            <input type="datetime-local" step="1" className={inputClass} value={when} onChange={(e) => setWhen(e.target.value)} />
+            <Button type="button" variant="secondary" onClick={() => setWhen(toDatetimeLocal(now))} title="The chain's current time">
+              Now
+            </Button>
+          </div>
         </Field>
         <Field label="Amount ($)" hint={`Bond: ${bond !== undefined && amt ? usd(bond) : "10% of the claim, max $1,000"}`}>
           <input className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="1500" inputMode="decimal" />

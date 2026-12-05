@@ -107,11 +107,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Contract ABIs are in sync with the Solidity source
+      - name: Contract ABIs and bytecode are in sync with the Solidity source
         run: |
           (cd .. && forge build)
           npm run sync
-          git diff --exit-code src/contracts/generated.ts
+          git diff --exit-code src/contracts/generated.ts src/contracts/bytecode.ts
 
       - name: Lint
         run: npm run lint
@@ -124,3 +124,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Install Chromium for the end-to-end test
+        run: npx playwright install --with-deps chromium
+
+      - name: Sandbox end-to-end test (in-browser chain, no network)
+        run: npm run e2e:sandbox

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain } from "wagmi";
 import { shortAddr } from "@/lib/format";
+import { mode, switchMode, type Mode } from "@/lib/mode";
 import { chain } from "@/lib/wagmi";
 import { Button } from "./ui";
 
@@ -30,13 +31,59 @@ export function Header({ wallet }: { wallet: React.ReactNode }) {
             ))}
           </nav>
         </div>
-        {wallet}
+        <div className="flex items-center gap-3">
+          {wallet}
+        </div>
       </div>
     </header>
   );
 }
 
+const MODES: [Mode, string, string][] = [
+  ["sandbox", "Sandbox", "A private chain in your browser with bot members. Nothing to install."],
+  ["live", "Live testnet", "The real contracts on Base Sepolia, with your own wallet."],
+];
+
+export function ModeSwitch() {
+  return (
+    <div className="flex rounded-lg bg-zinc-100 p-0.5 text-xs dark:bg-zinc-800" role="group" aria-label="Network">
+      {MODES.map(([m, label, title]) => (
+        <button
+          key={m}
+          title={title}
+          aria-pressed={mode === m}
+          onClick={() => mode !== m && switchMode(m)}
+          className={`rounded-md px-2.5 py-1 font-medium ${
+            mode === m
+              ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-white"
+              : "text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function WalletButton() {
+  return mode === "sandbox" ? <SandboxWallet /> : <LiveWallet />;
+}
+
+/** The built-in wallet connects itself (see Providers) and can't be disconnected. */
+function SandboxWallet() {
+  const { address } = useConnection();
+  return (
+    <span
+      className="rounded-lg bg-emerald-50 px-3 py-2 font-mono text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+      title="Built-in sandbox wallet: transactions go through without confirmation."
+    >
+      {address ? `You: ${shortAddr(address)}` : "Starting sandbox…"}
+    </span>
+  );
+}
+
+function LiveWallet() {
   const { address, chainId, isConnected } = useConnection();
   const connectors = useConnectors();
   const { mutate: connect, isPending } = useConnect();
@@ -66,4 +113,10 @@ export function WalletButton() {
       </Button>
     </div>
   );
+}
+
+export function FooterNote() {
+  return mode === "sandbox"
+    ? "Sandbox: the real Mutua contracts, running on a private chain in this tab. Refresh to start over. Not real insurance."
+    : "Live on Base Sepolia (testnet). Not real insurance; mUSDC has no value.";
 }

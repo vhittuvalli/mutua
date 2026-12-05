@@ -72,8 +72,10 @@ export function StatusBadge({ status }: { status: Status }) {
 
 export function AddressLink({ address }: { address?: string }) {
   if (!address) return null;
+  const href = explorer("address", address);
+  if (!href) return <span className="font-mono">{shortAddr(address)}</span>;
   return (
-    <a href={explorer("address", address)} target="_blank" rel="noreferrer" className="font-mono hover:underline">
+    <a href={href} target="_blank" rel="noreferrer" className="font-mono hover:underline">
       {shortAddr(address)}
     </a>
   );
@@ -103,7 +105,7 @@ export function TxStatus({ tx }: { tx: TxState }) {
   return (
     <p className={`mt-3 text-sm ${tone}`}>
       {tx.message}
-      {tx.hash && (
+      {tx.hash && explorer("tx", tx.hash) && (
         <>
           {" "}
           <a className="underline" href={explorer("tx", tx.hash)} target="_blank" rel="noreferrer">
