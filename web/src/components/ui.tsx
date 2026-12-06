@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { botName } from "@/lib/bots/people";
 import { explorer, type Status } from "@/lib/contracts";
 import { shortAddr } from "@/lib/format";
 import type { TxState } from "@/lib/useTx";
@@ -73,7 +74,11 @@ export function StatusBadge({ status }: { status: Status }) {
 export function AddressLink({ address }: { address?: string }) {
   if (!address) return null;
   const href = explorer("address", address);
-  if (!href) return <span className="font-mono">{shortAddr(address)}</span>;
+  if (!href) {
+    // The sandbox: its members are bots with names.
+    const name = botName(address);
+    return name ? <span title={address}>{name}</span> : <span className="font-mono">{shortAddr(address)}</span>;
+  }
   return (
     <a href={href} target="_blank" rel="noreferrer" className="font-mono hover:underline">
       {shortAddr(address)}

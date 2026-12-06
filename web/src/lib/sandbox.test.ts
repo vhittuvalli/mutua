@@ -1,7 +1,7 @@
 import { BaseError, ContractFunctionRevertedError, createPublicClient, createWalletClient, keccak256, toHex } from "viem";
 import { describe, expect, it } from "vitest";
 import { poolAbi, usdcAbi } from "../contracts/generated";
-import { sandboxChain, sandboxDeployment as d, sandboxTransport as transport, VISITOR } from "./sandbox";
+import { boot, sandboxChain, sandboxDeployment as d, sandboxTransport as transport, VISITOR } from "./sandbox";
 
 const pub = createPublicClient({ chain: sandboxChain, transport });
 const wallet = createWalletClient({ chain: sandboxChain, transport, account: VISITOR });
@@ -48,4 +48,24 @@ describe("sandbox chain", () => {
     expect((revert as ContractFunctionRevertedError).data?.errorName).toBe("InvalidMonths");
     expect(performance.now() - started).toBeLessThan(1_000); // no retries with backoff
   });
+
+  it("skips time exactly, keeps ticking afterwards, and stays fast over many blocks", async () => {
+    const chain = await boot();
+    const target = chain.now() + 30 * 86_400;
+    await chain.warpTo(target);
+    const t = Number((await pub.getBlock()).timestamp);
+    expect(t - target).toBeGreaterThanOrEqual(0);
+    expect(t - target).toBeLessThan(5);
+    expect(await pub.readContract({ address: d.pool, abi: poolAbi, functionName: "isCovered", args: [VISITOR] })).toBe(false);
+
+    const time = async (n: number) => {
+      const start = performance.now();
+      for (let i = 0; i < n; i++) await chain.mine();
+      return performance.now() - start;
+    };
+    await time(100);
+    const early = await time(100);
+    await time(600);
+    expect(await time(100)).toBeLessThan(early * 3 + 200);
+  }, 60_000);
 });

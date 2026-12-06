@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const artifact = (name) => JSON.parse(readFileSync(join(root, "out", `${name}.sol`, `${name}.json`), "utf8"));
+const bots = (name) => JSON.parse(readFileSync(join(root, "out", "Bots.sol", `${name}.json`), "utf8"));
 const abi = (name) => artifact(name).abi;
 const bytecode = (name) => artifact(name).bytecode.object;
 
@@ -39,6 +40,13 @@ export const usdcBytecode = "${bytecode("MockUSDC")}" as const;
 export const poolBytecode = "${bytecode("Pool")}" as const;
 
 export const claimsBytecode = "${bytecode("Claims")}" as const;
+
+// Runtime code of the sandbox-only helpers (src/sandbox/Bots.sol), placed directly at an address.
+export const botAccountCode = "${bots("BotAccount").deployedBytecode.object}" as const;
+
+export const botBatchCode = "${bots("BotBatch").deployedBytecode.object}" as const;
+
+export const botBatchAbi = ${JSON.stringify(bots("BotBatch").abi, null, 2)} as const;
 `;
 writeFileSync(join(root, "web", "src", "contracts", "bytecode.ts"), code);
 console.log(`Synced ABIs and deployments for chains: ${Object.keys(deployments).join(", ")}`);
