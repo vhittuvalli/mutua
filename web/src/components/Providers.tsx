@@ -2,14 +2,18 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import { WagmiProvider } from "wagmi";
+import { useConnect, useConnection, useConnectors, WagmiProvider } from "wagmi";
+import { mode } from "@/lib/mode";
 import { wagmiConfig } from "@/lib/wagmi";
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { refetchInterval: 12_000 } } }));
   return (
     <WagmiProvider config={wagmiConfig}>
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        {mode === "sandbox" && <ConnectSandboxWallet />}
+        {children}
+      </QueryClientProvider>
     </WagmiProvider>
   );
 }
@@ -24,4 +28,15 @@ export function ClientOnly({ children, fallback = null }: { children: ReactNode;
   // eslint-disable-next-line react-hooks/set-state-in-effect -- the standard mount gate
   useEffect(() => setMounted(true), []);
   return mounted ? children : fallback;
+}
+
+/** In the sandbox the visitor is always signed in, as the built-in wallet's account. */
+function ConnectSandboxWallet() {
+  const { status } = useConnection();
+  const [connector] = useConnectors();
+  const { mutate: connect } = useConnect();
+  useEffect(() => {
+    if (status === "disconnected" && connector) connect({ connector });
+  }, [status, connector, connect]);
+  return null;
 }
