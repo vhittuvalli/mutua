@@ -26,7 +26,12 @@ const JUROR_STAKE = 50_000_000n; // Claims.JUROR_STAKE
 /** Presses the buttons anyone may press (draw a jury, count votes, pay a week) and reports driving. */
 const KEEPER = getAddress("0x00000000000000000000000000000000000cee9e");
 
-export type SimEvent = { time: number; text: string; claimId?: bigint };
+export type SimEvent = { time: number; text: string; claimId?: bigint; yours?: boolean };
+/** The pool's balance in mUSDC units at one moment. */
+export type Snapshot = { time: number; balance: bigint };
+/** One member's share of a closed year. `score` is in basis points. */
+export type MemberRefund = { name: string; score: number; premiums: bigint; refund: bigint };
+export type YearRefunds = { year: number; members: MemberRefund[] };
 /** Why a skip ended early: things only the visitor can do. */
 export type Pause = { text: string; href: string };
 export type SkipResult = { events: SimEvent[]; pauses: Pause[] };
@@ -62,9 +67,18 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
   let seenClaims = 0n;
   let lastTick = 0;
   let closedYears = 0;
-  let events: SimEvent[] = [];
   let visitorPaidUntil = 0;
-  const log = (text: string, claimId?: bigint) => events.push({ time: chain.now(), text, claimId });
+  let visitorJoined = false;
+
+  // The record of everything so far, for the dashboard.
+  const timeline: SimEvent[] = [];
+  const balances: Snapshot[] = [];
+  const refunds: YearRefunds[] = [];
+  const log = (text: string, claimId?: bigint, yours = false) => timeline.push({ time: chain.now(), text, claimId, yours });
+  async function recordBalance() {
+    const balance = await client.readContract({ ...pool, functionName: "poolBalance" });
+    balances.push({ time: chain.now(), balance });
+  }
 
   const poolCall = (what: string, bot: Address, data: Hex): Action => ({ what, bot, to: d.pool, data });
   const claimsCall = (what: string, bot: Address, data: Hex): Action => ({ what, bot, to: d.claims, data });
@@ -122,6 +136,8 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
   if (failures.length > 0) throw new Error(`The sandbox's bots couldn't join: ${failures[0]}`);
   await readPaidUntil(bots);
   lastTick = Math.floor((chain.now() - start) / TICK);
+  log(`The pool opened with ${bots.length} members.`);
+  await recordBalance();
 
   // --- one half-day -----------------------------------------------------------------------
   async function renewCoverage(due: Bot[]) {
@@ -204,7 +220,7 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     if ((await readClaim(id)).status !== VOTING) return; // the seed had expired; drawn again next time
     const [jury, , , , round] = await readJury(id);
     if (!jury.includes(VISITOR)) return;
-    log(`You were drawn for the jury on claim #${id}.`, id);
+    log(`You were drawn for the jury on claim #${id}.`, id, true);
     return voteNeeded(id, round);
   }
 
@@ -287,7 +303,7 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
       if (genuine === true && !approved) truth = " It was genuine: the jury got it wrong.";
       if (genuine === false) truth = approved ? " It was fake: the jury missed it." : " It was fake: caught.";
       const whose = c.claimant === VISITOR ? "Your claim" : `${nameOf(c.claimant)}'s claim`;
-      log(`${whose} was ${approved ? "approved" : "denied"} ${yes}–${no}.${truth}`, id);
+      log(`${whose} was ${approved ? "approved" : "denied"} ${yes}–${no}.${truth}`, id, c.claimant === VISITOR);
     }
     if (c.status !== APPROVED) {
       open.delete(id); // denied, or already paid
@@ -302,7 +318,7 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     await act(claimsCall(`pay week ${c.payoutBatch}`, KEEPER, encodeFunctionData({ ...claims, functionName: "settleBatch", args: [c.payoutBatch] })));
     for (const paidId of ids) {
       const p = await readClaim(paidId);
-      log(`${nameOf(p.claimant)} received ${usd(p.paidAmount)} of the ${usd(p.amount)} requested.`, paidId);
+      log(`${nameOf(p.claimant)} received ${usd(p.paidAmount)} of the ${usd(p.amount)} requested.`, paidId, p.claimant === VISITOR);
       open.delete(paidId);
     }
   }
@@ -338,9 +354,20 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     const pot = await client.readContract({ ...pool, functionName: "refundPot", args: [epoch] });
     log(`Year ${year + 1} closed with ${usd(pot)} to refund. Any share of yours is on the Refunds page for 90 days.`);
     if (pot === 0n) return;
-    const weights = await client.multicall({
-      allowFailure: false,
-      contracts: bots.map((b) => ({ ...pool, functionName: "refundWeight", args: [epoch, b.address] }) as const),
+    const everyone = [...bots.map((b) => b.address), VISITOR];
+    const readAll = (functionName: "refundWeight" | "safetyScore" | "premiumsIn") =>
+      client.multicall({ allowFailure: false, contracts: everyone.map((a) => ({ ...pool, functionName, args: [epoch, a] }) as const) });
+    const weights = await readAll("refundWeight");
+    const scores = await readAll("safetyScore");
+    const premiums = await readAll("premiumsIn");
+    const total = await client.readContract({ ...pool, functionName: "totalWeight", args: [epoch] });
+    refunds.push({
+      year,
+      members: everyone.flatMap((a, i) =>
+        premiums[i] > 0n
+          ? [{ name: nameOf(a), score: Number(scores[i]), premiums: premiums[i], refund: total > 0n ? (pot * weights[i]) / total : 0n }]
+          : [],
+      ),
     });
     const owed = bots.filter((_, i) => weights[i] > 0n);
     await act(...owed.map((b) => poolCall(`${b.name} refund`, b.address, encodeFunctionData({ ...pool, functionName: "claimRefund", args: [epoch] }))));
@@ -353,9 +380,16 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
       client.readContract({ ...claims, functionName: "claimCount" }),
     ]);
     visitorPaidUntil = m.active ? Number(m.paidUntil) : 0;
+    if (m.active && !visitorJoined) {
+      visitorJoined = true;
+      log(`You joined with your ${m.car.year} ${m.car.make} ${m.car.model}.`, undefined, true);
+    }
     while (seenClaims < count) {
-      open.set(++seenClaims, 0);
-      if (!truths.has(seenClaims)) truths.set(seenClaims, await judgeVisitorClaim(seenClaims));
+      const id = ++seenClaims;
+      open.set(id, 0);
+      if (truths.has(id)) continue; // a bot's, logged when it was filed
+      truths.set(id, await judgeVisitorClaim(id));
+      log(`You filed a claim for ${usd((await readClaim(id)).amount, 0)}.`, id, true);
     }
   }
 
@@ -384,6 +418,7 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     if (lapsing) {
       pauses.push(pauseOnce(`lapse:${visitorPaidUntil}`, { text: "Your coverage runs out within 12 hours. Pay for more to stay insured.", href: "/" }));
     }
+    await recordBalance();
     return pauses.filter((p) => p !== undefined);
   }
 
@@ -391,23 +426,27 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     bots,
     truths,
     failures,
+    timeline,
+    balances,
+    refunds,
     /** When the current policy year ends. */
     yearEnd: () => start + (Math.floor((chain.now() - start) / (360 * DAY)) + 1) * 360 * DAY,
     /** Skips to `target` with the bots living through it, stopping early if the visitor is needed. */
     async skipTo(target: number, onProgress?: (time: number) => void): Promise<SkipResult> {
-      events = [];
+      const before = timeline.length;
       await noticeVisitor();
+      await recordBalance(); // whatever the visitor paid or collected since the last skip
       while (start + (lastTick + 1) * TICK <= target) {
         lastTick++;
         const pauses = await tick(lastTick);
-        if (pauses.length > 0) return { events, pauses };
+        if (pauses.length > 0) return { events: timeline.slice(before), pauses };
         if (lastTick % 4 === 0) {
           onProgress?.(start + lastTick * TICK);
           await new Promise((r) => setTimeout(r)); // let the page draw
         }
       }
       if (target > chain.now()) await chain.warpTo(target);
-      return { events, pauses: [] };
+      return { events: timeline.slice(before), pauses: [] };
     },
   };
 }

@@ -87,6 +87,24 @@ describe("a year with the bots", () => {
     await visitor(d.pool, encodeFunctionData({ ...pool, functionName: "claimRefund", args: [0n] }));
   }, 300_000);
 
+  it("keeps a record of the year for the dashboard", async () => {
+    const times = sim.balances.map((b) => b.time);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(times.length).toBeGreaterThan(30);
+
+    const yours = sim.timeline.filter((e) => e.yours).map((e) => e.text);
+    expect(yours).toContain("You joined with your 2019 Honda Civic.");
+    expect(yours).toContain("You filed a claim for $800.");
+    expect(yours.filter((t) => t.startsWith("Your claim was approved"))).toHaveLength(1);
+
+    const [year] = sim.refunds;
+    expect(year.members).toHaveLength(31);
+    const pot = await pub.readContract({ ...pool, functionName: "refundPot", args: [0n] });
+    const sum = year.members.reduce((s, m) => s + m.refund, 0n);
+    expect(pot - sum).toBeGreaterThanOrEqual(0n);
+    expect(pot - sum).toBeLessThan(31n); // rounding
+  });
+
   it("pauses for the visitor to seal and then reveal a jury vote", async () => {
     // Juries are random, so leave only four bot jurors: the visitor is then on every jury.
     const left = sim.bots.filter((b) => b.isJuror).slice(4);
