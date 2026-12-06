@@ -43,38 +43,39 @@ describe("a year with the bots", () => {
     await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "registerJuror" }));
   }, 120_000);
 
-  it("pays the visitor's plausible claim within two weeks", async () => {
-    const cid = storeEvidence(writeEvidence(createRng(2), true, false));
-    await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "fileClaim", args: [BigInt(chain.now()), 800_000_000n, cid] }));
-    const target = chain.now() + 14 * DAY;
-    while (chain.now() < target) await sim.skipTo(target);
-    const c = await pub.readContract({ ...claims, functionName: "getClaim", args: [1n] });
-    expect(c.status).toBe(6); // Paid
-    expect(c.paidAmount).toBeGreaterThan(0n);
-  }, 120_000);
-
   /** Skips to `target`, voting truthfully whenever a skip pauses for the visitor's jury duty. */
   async function skipAndVote(target: number, stopAfterReveal = false) {
     const events: SimEvent[] = [];
     const revealed: bigint[] = [];
     while (chain.now() < target) {
-      const { events: more, pause } = await sim.skipTo(target);
+      const { events: more, pauses } = await sim.skipTo(target);
       events.push(...more);
-      const id = pause?.href.match(/claims\/(\d+)/)?.[1];
-      if (!id) continue;
-      const claimId = BigInt(id);
-      const [, , , , round] = await pub.readContract({ ...claims, functionName: "getJury", args: [claimId] });
-      const { genuine, atFault } = sim.truths.get(claimId)!;
-      if (pause!.text.startsWith("Reveal")) {
-        await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "revealVote", args: [claimId, genuine, atFault, SALT] }));
-        revealed.push(claimId);
-        if (stopAfterReveal) return { events, revealed };
-      } else {
-        await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "commitVote", args: [claimId, commitmentFor(claimId, round, VISITOR, genuine, atFault, SALT)] }));
+      for (const { text, href } of pauses) {
+        const id = href.match(/claims\/(\d+)/)?.[1];
+        if (!id) continue;
+        const claimId = BigInt(id);
+        const [, , , , round] = await pub.readContract({ ...claims, functionName: "getJury", args: [claimId] });
+        const { genuine, atFault } = sim.truths.get(claimId)!;
+        if (text.startsWith("Reveal")) {
+          await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "revealVote", args: [claimId, genuine, atFault, SALT] }));
+          revealed.push(claimId);
+        } else {
+          await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "commitVote", args: [claimId, commitmentFor(claimId, round, VISITOR, genuine, atFault, SALT)] }));
+        }
       }
+      if (stopAfterReveal && revealed.length > 0) break;
     }
     return { events, revealed };
   }
+
+  it("pays the visitor's plausible claim within two weeks", async () => {
+    const cid = storeEvidence(writeEvidence(createRng(2), true, false));
+    await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "fileClaim", args: [BigInt(chain.now()), 800_000_000n, cid] }));
+    await skipAndVote(chain.now() + 14 * DAY);
+    const c = await pub.readContract({ ...claims, functionName: "getClaim", args: [1n] });
+    expect(c.status).toBe(6); // Paid
+    expect(c.paidAmount).toBeGreaterThan(0n);
+  }, 120_000);
 
   it("runs to year end with no refused bot transactions, and pays refunds", async () => {
     const { events } = await skipAndVote(sim.yearEnd() + 3600);
@@ -94,8 +95,12 @@ describe("a year with the bots", () => {
       await visitor(b.address, encodeFunctionData({ abi: parseAbi(["function execute(address to, bytes data)"]), functionName: "execute", args: [d.claims, quit] }));
     }
     await visitor(d.pool, encodeFunctionData({ ...pool, functionName: "payPremium", args: [11n] }));
+    // Voting truthfully can still lose $10, if the rest of a jury got it wrong.
+    if ((await pub.readContract({ ...claims, functionName: "stakeOf", args: [VISITOR] })) < 50_000_000n) {
+      await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "topUpStake" }));
+    }
     const { revealed } = await skipAndVote(chain.now() + 330 * DAY, true);
-    expect(revealed).toHaveLength(1);
+    expect(revealed.length).toBeGreaterThan(0);
     const [, , , , round] = await pub.readContract({ ...claims, functionName: "getJury", args: [revealed[0]] });
     const ballot = await pub.readContract({ ...claims, functionName: "getBallot", args: [revealed[0], round, VISITOR] });
     expect(ballot.voted).toBe(true);

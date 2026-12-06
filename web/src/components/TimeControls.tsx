@@ -86,15 +86,15 @@ function SandboxTime() {
           </Button>
         </div>
         {error && <p className="mt-2 text-red-600">{error}</p>}
-        {result?.pause && (
-          <p className="mt-2 font-medium text-amber-800 dark:text-amber-200">
-            Paused: {result.pause.text}{" "}
-            <Link className="underline" href={result.pause.href}>
+        {result?.pauses.map((pause) => (
+          <p key={pause.text} className="mt-2 font-medium text-amber-800 dark:text-amber-200">
+            Paused: {pause.text}{" "}
+            <Link className="underline" href={pause.href}>
               Go there
             </Link>
             , or skip again to carry on.
           </p>
-        )}
+        ))}
         {result && (
           <details className="mt-2" open>
             <summary className="cursor-pointer text-zinc-600 dark:text-zinc-400">What happened ({result.events.length})</summary>

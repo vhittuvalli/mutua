@@ -27,9 +27,9 @@ const JUROR_STAKE = 50_000_000n; // Claims.JUROR_STAKE
 const KEEPER = getAddress("0x00000000000000000000000000000000000cee9e");
 
 export type SimEvent = { time: number; text: string; claimId?: bigint };
-/** Why a skip ended early: something only the visitor can do. */
+/** Why a skip ended early: things only the visitor can do. */
 export type Pause = { text: string; href: string };
-export type SkipResult = { events: SimEvent[]; pause?: Pause };
+export type SkipResult = { events: SimEvent[]; pauses: Pause[] };
 type Truth = { genuine: boolean; atFault: boolean };
 type Action = { what: string; bot: Address; to: Address; data: Hex };
 type SealedVote = { approve: boolean; atFault: boolean; salt: Hex };
@@ -360,7 +360,7 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
   }
 
   /** One half-day. Nothing touches the chain unless something happens in it. */
-  async function tick(k: number): Promise<Pause | undefined> {
+  async function tick(k: number): Promise<Pause[]> {
     const time = start + k * TICK;
     const accidents = drawAccidents();
     const due = bots.filter((b) => paidUntil.get(b)! - time < TICK);
@@ -368,7 +368,7 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     const drivingDue = k % TICKS_PER_YEAR === TICKS_PER_YEAR - 10;
     const yearOver = closedYears < Math.floor(k / TICKS_PER_YEAR);
     const lapsing = visitorPaidUntil > time && visitorPaidUntil - time <= TICK;
-    if (!accidents.length && !due.length && !ready().length && !drivingDue && !yearOver && !lapsing) return;
+    if (!accidents.length && !due.length && !ready().length && !drivingDue && !yearOver && !lapsing) return [];
 
     await chain.warpTo(time);
     if (drivingDue) await reportDriving();
@@ -378,12 +378,13 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
       await fileClaims(accidents);
       await noticeVisitor();
     }
-    let pause: Pause | undefined;
-    for (const id of ready()) pause = (open.has(id) ? await advanceClaim(id) : undefined) ?? pause;
-    if (!pause && lapsing) {
-      pause = pauseOnce(`lapse:${visitorPaidUntil}`, { text: "Your coverage runs out within 12 hours. Pay for more to stay insured.", href: "/" });
+    // Every pause counts: two claims can need the visitor's vote in the same half-day.
+    const pauses: (Pause | undefined)[] = [];
+    for (const id of ready()) if (open.has(id)) pauses.push(await advanceClaim(id));
+    if (lapsing) {
+      pauses.push(pauseOnce(`lapse:${visitorPaidUntil}`, { text: "Your coverage runs out within 12 hours. Pay for more to stay insured.", href: "/" }));
     }
-    return pause;
+    return pauses.filter((p) => p !== undefined);
   }
 
   return {
@@ -398,15 +399,15 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
       await noticeVisitor();
       while (start + (lastTick + 1) * TICK <= target) {
         lastTick++;
-        const pause = await tick(lastTick);
-        if (pause) return { events, pause };
+        const pauses = await tick(lastTick);
+        if (pauses.length > 0) return { events, pauses };
         if (lastTick % 4 === 0) {
           onProgress?.(start + lastTick * TICK);
           await new Promise((r) => setTimeout(r)); // let the page draw
         }
       }
       if (target > chain.now()) await chain.warpTo(target);
-      return { events };
+      return { events, pauses: [] };
     },
   };
 }
