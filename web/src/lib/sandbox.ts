@@ -34,10 +34,25 @@ export const sandboxDeployment = {
 
 type Request = (args: { method: string; params?: unknown }) => Promise<unknown>;
 
-let booting: Promise<Request> | undefined;
+/** What the sandbox's own code (bots, time controls) uses to act on the chain. */
+export type SandboxChain = {
+  request: Request;
+  /** Sends a transaction from any account and waits for its block. Throws if it reverts. */
+  send: (from: Address, to: Address | undefined, data: Hex) => Promise<void>;
+  mine: () => Promise<void>;
+  /** The chain's clock, in unix seconds. It ticks with real time, plus whatever was skipped. */
+  now: () => number;
+  /** Moves the clock forward to `time` (never back) and makes a block there. */
+  warpTo: (time: number) => Promise<void>;
+};
+
+/** Tevm keeps a copy of the whole state per block and gets slower with each; only recent ones matter. */
+const KEPT_STATES = 8;
+
+let booting: Promise<SandboxChain> | undefined;
 
 /** Starts the chain and deploys Mutua, once per page load. */
-function boot(): Promise<Request> {
+export function boot(): Promise<SandboxChain> {
   booting ??= (async () => {
     // Loaded only in sandbox mode: the EVM and the bytecode are most of the sandbox's weight.
     const [{ createMemoryClient }, code] = await Promise.all([
@@ -51,27 +66,56 @@ function boot(): Promise<Request> {
     const node = client.transport.tevm;
     const request: Request = (args) => node.request(args as Parameters<typeof node.request>[0]);
 
-    const ETH = toHex(10n ** 24n);
-    for (const address of [DEPLOYER, VISITOR]) {
-      await request({ method: "anvil_setBalance", params: [address, ETH] });
-    }
-    const send = async (to: Address | undefined, data: Hex) => {
-      const hash = (await request({ method: "eth_sendTransaction", params: [{ from: DEPLOYER, to, data }] })) as Hex;
-      const receipt = (await request({ method: "eth_getTransactionReceipt", params: [hash] })) as { status: Hex };
-      if (receipt?.status !== "0x1") throw new Error("Sandbox setup failed: a deployment transaction reverted.");
+    let skipped = 0; // seconds the clock is ahead of real time
+    let last = 0; // the latest block's timestamp
+    const now = () => Math.max(last, Math.floor(Date.now() / 1000) + skipped);
+
+    // One block at a time: the visitor, the bots and the heartbeat all make blocks, and each
+    // block's timestamp has to be set just before it's made.
+    let queue: Promise<unknown> = Promise.resolve();
+    const makeBlock = (method: string, params: unknown): Promise<unknown> => {
+      const run = queue.then(async () => {
+        const time = Math.max(last + 1, now());
+        await request({ method: "evm_setNextBlockTimestamp", params: [toHex(time)] });
+        const result = await request({ method, params });
+        last = time;
+        const { stateRoots, getCurrentStateRoot } = (await node.getVm()).stateManager._baseState;
+        for (const root of stateRoots.keys()) {
+          if (stateRoots.size <= KEPT_STATES) break;
+          if (root !== getCurrentStateRoot()) stateRoots.delete(root);
+        }
+        return result;
+      });
+      queue = run.catch(() => {}); // a failed transaction mustn't block the ones after it
+      return run;
     };
+    const mine = async () => void (await makeBlock("evm_mine", []));
+    const send = async (from: Address, to: Address | undefined, data: Hex) => {
+      const hash = (await makeBlock("eth_sendTransaction", [{ from, to, data }])) as Hex;
+      const receipt = (await request({ method: "eth_getTransactionReceipt", params: [hash] })) as { status: Hex } | null;
+      if (receipt?.status !== "0x1") throw new Error("A sandbox transaction reverted.");
+    };
+    const warpTo = async (time: number) => {
+      skipped = Math.max(skipped, time - Math.floor(Date.now() / 1000));
+      await mine();
+    };
+
+    for (const address of [DEPLOYER, VISITOR]) {
+      await request({ method: "anvil_setBalance", params: [address, toHex(10n ** 24n)] });
+    }
+    const deploy = (data: Hex) => send(DEPLOYER, undefined, data);
+    const setup = (to: Address, data: Hex) => send(DEPLOYER, to, data);
     const args = (types: { type: string }[], values: unknown[]) => encodeAbiParameters(types, values).slice(2);
     const d = sandboxDeployment;
 
-    await send(undefined, code.usdcBytecode);
-    await send(
-      undefined,
+    await deploy(code.usdcBytecode);
+    await deploy(
       `${code.poolBytecode}${args([{ type: "address" }, { type: "uint256" }, { type: "uint256" }], [d.usdc, BASE_PREMIUM, VALUE_RATE_BPS])}`,
     );
-    await send(undefined, `${code.claimsBytecode}${args([{ type: "address" }], [d.pool])}`);
-    await send(d.pool, encodeFunctionData({ abi: poolAbi, functionName: "setClaimsContract", args: [d.claims] }));
-    await send(d.pool, encodeFunctionData({ abi: poolAbi, functionName: "setDrivingOracle", args: [DEPLOYER] }));
-    await send(d.usdc, encodeFunctionData({ abi: usdcAbi, functionName: "mint", args: [VISITOR, STARTING_MUSDC] }));
+    await deploy(`${code.claimsBytecode}${args([{ type: "address" }], [d.pool])}`);
+    await setup(d.pool, encodeFunctionData({ abi: poolAbi, functionName: "setClaimsContract", args: [d.claims] }));
+    await setup(d.pool, encodeFunctionData({ abi: poolAbi, functionName: "setDrivingOracle", args: [DEPLOYER] }));
+    await setup(d.usdc, encodeFunctionData({ abi: usdcAbi, functionName: "mint", args: [VISITOR, STARTING_MUSDC] }));
 
     const codeAt = (await request({ method: "eth_getCode", params: [d.claims, "latest"] })) as Hex;
     if (codeAt === "0x") throw new Error("Sandbox setup failed: Claims isn't at its expected address.");
@@ -80,9 +124,17 @@ function boot(): Promise<Request> {
     // for the block after a claim (its hash is the random seed), and idle blocks keep the
     // chain's clock in step with the wall clock.
     if (typeof window !== "undefined") {
-      window.setInterval(() => void request({ method: "evm_mine", params: [] }), BLOCK_TIME_MS);
+      window.setInterval(() => void mine(), BLOCK_TIME_MS);
     }
-    return request;
+    return {
+      // Transactions and blocks sent through the provider keep to the same queue and clock.
+      request: ({ method, params }) =>
+        method === "eth_sendTransaction" || method === "evm_mine" ? makeBlock(method, params) : request({ method, params }),
+      send,
+      mine,
+      now,
+      warpTo,
+    };
   })();
   return booting;
 }
@@ -107,7 +159,7 @@ export const sandboxProvider = {
       case "wallet_switchEthereumChain":
         return null;
     }
-    const request = await boot();
+    const { request } = await boot();
     if (method === "eth_sendTransaction") {
       const [tx] = params as [{ from?: Address }];
       tx.from = VISITOR; // the built-in wallet only ever signs as the visitor
