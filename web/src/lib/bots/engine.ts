@@ -196,7 +196,11 @@ export async function createSimulation(chain: SandboxChain, seed: number) {
     // The jury comes from the hash of the block after the claim, so let that block exist.
     await chain.mine();
     await chain.mine();
-    await act(claimsCall(`draw jury #${id}`, KEEPER, encodeFunctionData({ ...claims, functionName: "selectJury", args: [id] })));
+    const [drawn] = await act(claimsCall(`draw jury #${id}`, KEEPER, encodeFunctionData({ ...claims, functionName: "selectJury", args: [id] })));
+    if (!drawn) {
+      open.set(id, chain.now() + 7 * DAY); // too few jurors: don't retry twice a day
+      return;
+    }
     if ((await readClaim(id)).status !== VOTING) return; // the seed had expired; drawn again next time
     const [jury, , , , round] = await readJury(id);
     if (!jury.includes(VISITOR)) return;

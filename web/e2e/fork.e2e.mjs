@@ -61,8 +61,11 @@ async function as(account, path) {
   await page.evaluate((a) => localStorage.setItem("e2e-account", a), account);
   await page.goto(APP + path);
   const connect = page.getByRole("button", { name: "Connect wallet" });
-  if (await connect.isVisible({ timeout: 4000 }).catch(() => false)) await connect.click();
-  await page.getByRole("button", { name: "Disconnect" }).waitFor({ timeout: 10000 });
+  const disconnect = page.getByRole("button", { name: "Disconnect" });
+  await connect.or(disconnect).first().waitFor({ timeout: 10000 });
+  // The site may reconnect by itself and replace the button mid-click; "Disconnect" settles it.
+  if (await connect.isVisible()) await connect.click({ timeout: 3000 }).catch(() => {});
+  await disconnect.waitFor({ timeout: 10000 });
 }
 async function click(name, done) {
   await page.getByRole("button", { name }).click();

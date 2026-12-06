@@ -1,4 +1,4 @@
-import { createPublicClient, encodeFunctionData } from "viem";
+import { createPublicClient, encodeFunctionData, parseAbi } from "viem";
 import { beforeAll, describe, expect, it } from "vitest";
 import { claimsAbi, poolAbi, usdcAbi } from "@/contracts/generated";
 import { isCid } from "@/lib/evidence";
@@ -34,9 +34,7 @@ describe("a year with the bots", () => {
 
   beforeAll(async () => {
     chain = await boot();
-    const t = performance.now();
     sim = await createSimulation(chain, 42);
-    console.log(`bots joined in ${Math.round(performance.now() - t)} ms`);
     for (const spender of [d.pool, d.claims]) {
       await visitor(d.usdc, encodeFunctionData({ abi: usdcAbi, functionName: "approve", args: [spender, 2n ** 200n] }));
     }
@@ -55,13 +53,12 @@ describe("a year with the bots", () => {
     expect(c.paidAmount).toBeGreaterThan(0n);
   }, 120_000);
 
-  it("runs to year end, pausing for the visitor's jury duty, with no refused bot transactions", async () => {
-    const started = performance.now();
-    const end = sim.yearEnd();
+  /** Skips to `target`, voting truthfully whenever a skip pauses for the visitor's jury duty. */
+  async function skipAndVote(target: number, stopAfterReveal = false) {
     const events: SimEvent[] = [];
-    let juries = 0;
-    while (chain.now() < end) {
-      const { events: more, pause } = await sim.skipTo(end + 3600);
+    const revealed: bigint[] = [];
+    while (chain.now() < target) {
+      const { events: more, pause } = await sim.skipTo(target);
       events.push(...more);
       const id = pause?.href.match(/claims\/(\d+)/)?.[1];
       if (!id) continue;
@@ -70,17 +67,37 @@ describe("a year with the bots", () => {
       const { genuine, atFault } = sim.truths.get(claimId)!;
       if (pause!.text.startsWith("Reveal")) {
         await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "revealVote", args: [claimId, genuine, atFault, SALT] }));
+        revealed.push(claimId);
+        if (stopAfterReveal) return { events, revealed };
       } else {
-        juries++;
         await visitor(d.claims, encodeFunctionData({ ...claims, functionName: "commitVote", args: [claimId, commitmentFor(claimId, round, VISITOR, genuine, atFault, SALT)] }));
       }
     }
-    console.log(`year took ${Math.round(performance.now() - started)} ms, ${juries} juries\n` + events.map((e) => `${new Date(e.time * 1000).toISOString().slice(0, 10)} ${e.text}`).join("\n"));
+    return { events, revealed };
+  }
+
+  it("runs to year end with no refused bot transactions, and pays refunds", async () => {
+    const { events } = await skipAndVote(sim.yearEnd() + 3600);
     expect(sim.failures).toEqual([]);
-    expect(juries).toBeGreaterThan(0);
+    expect(events.some((e) => e.text.startsWith("Year 1 closed"))).toBe(true);
     expect(await pub.readContract({ ...pool, functionName: "epochFinalized", args: [0n] })).toBe(true);
     expect(await pub.readContract({ ...pool, functionName: "refundPot", args: [0n] })).toBeGreaterThan(0n);
     for (const b of sim.bots) expect(await pub.readContract({ ...pool, functionName: "isCovered", args: [b.address] })).toBe(true);
     await visitor(d.pool, encodeFunctionData({ ...pool, functionName: "claimRefund", args: [0n] }));
+  }, 300_000);
+
+  it("pauses for the visitor to seal and then reveal a jury vote", async () => {
+    // Juries are random, so leave only four bot jurors: the visitor is then on every jury.
+    const left = sim.bots.filter((b) => b.isJuror).slice(4);
+    for (const b of left) {
+      const quit = encodeFunctionData({ ...claims, functionName: "unregisterJuror" });
+      await visitor(b.address, encodeFunctionData({ abi: parseAbi(["function execute(address to, bytes data)"]), functionName: "execute", args: [d.claims, quit] }));
+    }
+    await visitor(d.pool, encodeFunctionData({ ...pool, functionName: "payPremium", args: [11n] }));
+    const { revealed } = await skipAndVote(chain.now() + 330 * DAY, true);
+    expect(revealed).toHaveLength(1);
+    const [, , , , round] = await pub.readContract({ ...claims, functionName: "getJury", args: [revealed[0]] });
+    const ballot = await pub.readContract({ ...claims, functionName: "getBallot", args: [revealed[0], round, VISITOR] });
+    expect(ballot.voted).toBe(true);
   }, 300_000);
 });
