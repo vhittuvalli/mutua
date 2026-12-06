@@ -4,6 +4,7 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 import { zeroHash } from "viem";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
+import { EvidenceCard } from "@/components/Evidence";
 import { AddressLink, Button, Card, Notice, Row, StatusBadge, TextLink, TxStatus } from "@/components/ui";
 import { claims, STATUS } from "@/lib/contracts";
 import { countdown, date, usd } from "@/lib/format";
@@ -83,10 +84,10 @@ export function ClaimView() {
           {(status === "Approved" || status === "Paid" || status === "Denied") && (
             <Row label="Jury on fault">{claim.claimantAtFault ? "Claimant at fault" : "Not at fault"}</Row>
           )}
-          <Row label="Evidence">
-            <a className="font-mono underline" href={`https://ipfs.io/ipfs/${claim.evidenceCid}`} target="_blank" rel="noreferrer">
+          <Row label="Evidence CID">
+            <span className="font-mono" title={claim.evidenceCid}>
               {claim.evidenceCid.slice(0, 16)}…
-            </a>
+            </span>
           </Row>
         </Card>
 
@@ -151,6 +152,8 @@ export function ClaimView() {
           {status === "Withdrawn" && <p className="text-sm">Withdrawn by the claimant before a jury was seated.</p>}
         </Card>
       </div>
+
+      <EvidenceCard cid={claim.evidenceCid} />
 
       {jury.length > 0 && (
         <Card title={`Jury${round > 0 ? ` (round ${round + 1})` : ""}`}>
