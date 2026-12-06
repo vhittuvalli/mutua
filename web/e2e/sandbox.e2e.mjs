@@ -58,6 +58,8 @@ try {
   await page.getByText("$2,000.00").first().waitFor({ timeout: 30000 });
   console.log(`  ok: ready in ${Date.now() - started} ms`);
   await page.getByRole("button", { name: "Sandbox", pressed: true }).waitFor();
+  await page.getByText("Sandbox time:").waitFor({ timeout: 60000 });
+  console.log(`  ok: 30 bots joined after ${Date.now() - started} ms`);
 
   step("visitor joins and pays ahead, with no wallet prompts");
   await nav("Join");
@@ -98,11 +100,30 @@ try {
   await page.waitForFunction(() => document.querySelector('img[alt="crash.png"]')?.naturalWidth > 0);
   console.log("  ok: photo loaded through the manifest");
 
-  step("a contract revert reaches the page by name");
-  await page.waitForTimeout(4500); // the jury's random seed is the next block's hash (2s blocks)
-  // The visitor is the only juror and can't judge their own claim, so the contract refuses.
-  await click("Draw the jury", "Rejected by the contract: NotEnoughJurors");
+  step("skipping time: bots judge the claim and it's decided");
+  const status = page.getByRole("region", { name: "Sandbox time" }).getByRole("status");
+  // Skips pause when the visitor is drawn for a jury; skipping again carries on without voting.
+  const skip = async (label) => {
+    await page.getByRole("button", { name: label, exact: true }).click();
+    await status.getByText("Sandbox time:").waitFor({ timeout: 120000 });
+  };
+  const decided = page.locator("main").getByText(/^(Paid \$[0-9.,]+ of \$800.00 requested|Denied \()/);
+  for (let i = 0; i < 8 && !(await decided.isVisible()); i++) await skip("+1 week");
+  await decided.waitFor({ timeout: 15000 });
+  console.log("  ok:", (await decided.textContent()).slice(0, 60));
   await page.screenshot({ path: `${out}/sandbox-claim.png`, fullPage: true });
+
+  step("a whole year passes and the visitor collects a refund");
+  await nav("Refunds");
+  const collect = page.getByRole("button", { name: /^Collect/ });
+  const yearStarted = Date.now();
+  for (let i = 0; i < 30 && !(await collect.isVisible()); i++) {
+    await skip("To year end");
+    await page.waitForTimeout(500);
+  }
+  console.log(`  ok: year simulated in ${Date.now() - yearStarted} ms`);
+  await page.screenshot({ path: `${out}/sandbox-year-end.png`, fullPage: true });
+  await click(/^Collect/, "You collected this refund");
 
   step("switching to live mode asks for a real wallet");
   await page.getByRole("button", { name: "Live testnet" }).click();

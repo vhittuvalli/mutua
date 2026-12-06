@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { FooterNote, Header, ModeSwitch, WalletButton } from "@/components/Header";
 import { ClientOnly, Providers } from "@/components/Providers";
+import { TimeControls } from "@/components/TimeControls";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -33,6 +34,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </ClientOnly>
             }
           />
+          <ClientOnly>
+            <TimeControls />
+          </ClientOnly>
           <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
             <ClientOnly fallback={<p className="text-sm text-zinc-500">Loading…</p>}>{children}</ClientOnly>
           </main>

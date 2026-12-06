@@ -7,6 +7,7 @@ import { EvidenceUpload } from "@/components/Evidence";
 import { AddressLink, Button, Card, Field, inputClass, Notice, StatusBadge, TextLink, TxStatus } from "@/components/ui";
 import { claims, pool, STATUS, usdc } from "@/lib/contracts";
 import { date, parseUsd, toDatetimeLocal, usd } from "@/lib/format";
+import { mode } from "@/lib/mode";
 import { useNow, useTx } from "@/lib/useTx";
 
 export default function ClaimsPage() {
@@ -172,6 +173,12 @@ function FileClaim({ address }: { address: `0x${string}` }) {
         The bond comes back if your claim is approved. If the jury denies it, the bond goes to the jurors who voted
         deny. That&apos;s what pays them to check the evidence carefully.
       </p>
+      {mode === "sandbox" && (
+        <p className="mt-1 text-xs text-zinc-500">
+          Bots can&apos;t see photos. They tend to approve your claim if it has a valid CID and asks for no more than a
+          quarter of your car&apos;s value.
+        </p>
+      )}
       <Button className="mt-3" onClick={file} disabled={!ready || busy}>
         File claim
       </Button>
