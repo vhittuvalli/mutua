@@ -17,6 +17,31 @@ const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
+// A stand-in for Pinata, so the test needs no key and uploads nothing: it keeps what the page
+// uploads and serves it back from the "gateway" under made-up CIDs.
+const PHOTO = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+const FAKE = "https://pinata.test";
+const cors = { "access-control-allow-origin": "*" };
+const photoCid = "b" + "a".repeat(58);
+const manifestCid = "b" + "c".repeat(58);
+let manifest;
+await page.route("**/api/evidence", (r) =>
+  r.fulfill({ json: r.request().method() === "POST" ? { url: `${FAKE}/upload` } : { gateway: FAKE } }),
+);
+await page.route(`${FAKE}/**`, (r) => {
+  const url = r.request().url();
+  if (url.endsWith("/upload")) {
+    const json = r.request().postDataBuffer()?.toString("latin1").match(/\{"version":1.*\}/)?.[0];
+    if (json) manifest = json;
+    return r.fulfill({ headers: cors, json: { data: { cid: json ? manifestCid : photoCid } } });
+  }
+  if (url.endsWith(manifestCid)) return r.fulfill({ headers: cors, contentType: "application/json", body: manifest });
+  return r.fulfill({ headers: cors, contentType: "image/png", body: PHOTO });
+});
+
 async function click(name, done) {
   await page.getByRole("button", { name }).click();
   await page.getByText(done).first().waitFor({ timeout: 30000 });
@@ -58,12 +83,22 @@ try {
   // last), so the accident time comes from the chain: the "Now" button.
   await page.getByRole("button", { name: "Now", exact: true }).click();
   await page.getByPlaceholder("1500").fill("800");
-  await page.getByPlaceholder("bafy…").fill("bafybeie2etestevidencecid");
+  const picker = page.getByLabel("Photos and police report");
+  await picker.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hi") });
+  await page.getByText("notes.txt: use JPEG, PNG, WebP or PDF.").waitFor();
+  await picker.setInputFiles({ name: "crash.png", mimeType: "image/png", buffer: PHOTO });
+  await click("Upload to IPFS", "Uploaded. The CID is filled in.");
   await page.getByText("Bond: $80.00").waitFor();
   await click("File claim", "You have an open claim");
 
-  step("a contract revert reaches the page by name");
+  step("the claim page shows the evidence");
   await page.getByRole("link", { name: "#1" }).first().click();
+  const photo = page.getByRole("img", { name: "crash.png" });
+  await photo.waitFor({ timeout: 30000 });
+  await page.waitForFunction(() => document.querySelector('img[alt="crash.png"]')?.naturalWidth > 0);
+  console.log("  ok: photo loaded through the manifest");
+
+  step("a contract revert reaches the page by name");
   await page.waitForTimeout(4500); // the jury's random seed is the next block's hash (2s blocks)
   // The visitor is the only juror and can't judge their own claim, so the contract refuses.
   await click("Draw the jury", "Rejected by the contract: NotEnoughJurors");
