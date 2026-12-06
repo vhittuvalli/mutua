@@ -6,7 +6,7 @@ import { useReadContract, useReadContracts } from "wagmi";
 import { claims, STATUS } from "@/lib/contracts";
 import { date, usd } from "@/lib/format";
 import { Icon } from "./icons";
-import { AddressLink, Card, StatusBadge, TextLink } from "./ui";
+import { AddressLink, Card, Segmented, StatusBadge, TextLink } from "./ui";
 
 const OPEN = ["Pending", "Voting", "Approved"];
 const FILTERS = ["All", "Open", "Closed"] as const;
@@ -31,18 +31,7 @@ export function ClaimList({ latest }: { latest?: number }) {
         latest ? (
           <TextLink href="/claims">See all</TextLink>
         ) : (
-          <div className="flex gap-1 rounded-xl bg-sunken p-1 text-sm" role="group" aria-label="Show claims">
-            {FILTERS.map((f) => (
-              <button
-                key={f}
-                aria-pressed={filter === f}
-                onClick={() => setFilter(f)}
-                className={`rounded-lg px-3 py-1.5 font-medium ${filter === f ? "bg-card shadow-sm" : "text-muted hover:text-ink"}`}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
+          <Segmented label="Show claims" options={FILTERS} value={filter} onChange={setFilter} />
         )
       }
     >

@@ -3,12 +3,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { Simulation, SkipResult } from "@/lib/bots/engine";
+import { loadSimulation } from "@/lib/bots/simulation";
 import { date } from "@/lib/format";
 import { mode } from "@/lib/mode";
 import { boot } from "@/lib/sandbox";
 import { useNow } from "@/lib/useTx";
 import { Icon } from "./icons";
-import { ButtonLink, TextLink } from "./ui";
+import { EventList } from "./Timeline";
+import { ButtonLink } from "./ui";
 
 const DAY = 86_400;
 const SKIPS = [
@@ -16,14 +18,6 @@ const SKIPS = [
   ["+1 week", 7 * DAY],
   ["+1 month", 30 * DAY],
 ] as const;
-
-// One simulation per page load, like the chain it runs on.
-let loading: Promise<Simulation> | undefined;
-const loadSimulation = () =>
-  (loading ??= (async () => {
-    const [chain, { createSimulation }] = await Promise.all([boot(), import("@/lib/bots/engine")]);
-    return createSimulation(chain, Math.floor(Math.random() * 2 ** 32));
-  })());
 
 export function TimeControls() {
   return mode === "sandbox" ? <SandboxTime /> : null;
@@ -124,16 +118,9 @@ function SandboxTime() {
                   {result.events.length === 0 ? (
                     <p className="mt-2 text-muted">A quiet stretch: no claims and no payouts.</p>
                   ) : (
-                    <ul className="mt-2 max-h-48 divide-y divide-line overflow-y-auto">
-                      {result.events.map((e, i) => (
-                        <li key={i} className="flex flex-wrap gap-x-4 py-2">
-                          <span className="w-44 shrink-0 text-sm leading-6 text-muted">{date(e.time)}</span>
-                          <span className="min-w-0 flex-1 basis-60">
-                            {e.text} {e.claimId !== undefined && <TextLink href={`/claims/${e.claimId}`}>Claim #{e.claimId.toString()}</TextLink>}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="mt-2 max-h-48 overflow-y-auto">
+                      <EventList events={result.events} />
+                    </div>
                   )}
                 </details>
                 <button
