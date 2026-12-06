@@ -1,10 +1,68 @@
 @import "tailwindcss";
 
+/* Every colour in the app. Dark values are picked for dark surfaces, not inverted. */
+:root {
+  color-scheme: light dark;
+  --c-page: light-dark(#f5f6f7, #0a0b0d);
+  --c-card: light-dark(#ffffff, #141519);
+  --c-sunken: light-dark(#eceef1, #24272d);
+  --c-line: light-dark(#e0e3e8, #282b31);
+  --c-control: light-dark(#8b93a1, #666e7c);
+  --c-ink: light-dark(#0a0b0d, #f7f8f9);
+  --c-muted: light-dark(#59606d, #9aa1ae);
+  --c-brand: light-dark(#067a4f, #2bc784);
+  --c-brand-hover: light-dark(#05633f, #4bd99b);
+  --c-on-brand: light-dark(#ffffff, #04150d);
+  --c-brand-text: light-dark(#067a4f, #3ad391);
+  --c-brand-soft: light-dark(#e2f4eb, #10291f);
+  --c-bad: light-dark(#c9252d, #f5646b);
+  --c-bad-hover: light-dark(#a81c23, #ff8389);
+  --c-on-bad: light-dark(#ffffff, #1f0405);
+  --c-bad-text: light-dark(#bd1f27, #ff8087);
+  --c-bad-soft: light-dark(#fdebec, #331518);
+  --c-warn-text: light-dark(#855000, #f4bd58);
+  --c-warn-soft: light-dark(#fff3da, #30240d);
+  --c-info-text: light-dark(#1858b8, #84b4ff);
+  --c-info-soft: light-dark(#e7f0fe, #14243f);
+}
+
 @theme inline {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --color-page: var(--c-page);
+  --color-card: var(--c-card);
+  --color-sunken: var(--c-sunken);
+  --color-line: var(--c-line);
+  --color-control: var(--c-control);
+  --color-ink: var(--c-ink);
+  --color-muted: var(--c-muted);
+  --color-brand: var(--c-brand);
+  --color-brand-hover: var(--c-brand-hover);
+  --color-on-brand: var(--c-on-brand);
+  --color-brand-text: var(--c-brand-text);
+  --color-brand-soft: var(--c-brand-soft);
+  --color-bad: var(--c-bad);
+  --color-bad-hover: var(--c-bad-hover);
+  --color-on-bad: var(--c-on-bad);
+  --color-bad-text: var(--c-bad-text);
+  --color-bad-soft: var(--c-bad-soft);
+  --color-warn-text: var(--c-warn-text);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-info-text: var(--c-info-text);
+  --color-info-soft: var(--c-info-soft);
 }
 
-body {
-  font-family: var(--font-sans), system-ui, sans-serif;
+@layer base {
+  body {
+    font-family: var(--font-sans), system-ui, sans-serif;
+  }
+  button:not(:disabled),
+  summary,
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--c-brand-text);
+    outline-offset: 2px;
+  }
 }
