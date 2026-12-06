@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
+import { EvidenceUpload } from "@/components/Evidence";
 import { AddressLink, Button, Card, Field, inputClass, Notice, StatusBadge, TextLink, TxStatus } from "@/components/ui";
 import { claims, pool, STATUS, usdc } from "@/lib/contracts";
 import { date, parseUsd, toDatetimeLocal, usd } from "@/lib/format";
@@ -155,10 +156,11 @@ function FileClaim({ address }: { address: `0x${string}` }) {
         <Field label="Amount ($)" hint={`Bond: ${bond !== undefined && amt ? usd(bond) : "10% of the claim, max $1,000"}`}>
           <input className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="1500" inputMode="decimal" />
         </Field>
-        <Field label="Evidence (IPFS CID)" hint="Upload photos and the police report to IPFS (e.g. Pinata), paste the CID.">
+        <Field label="Evidence (IPFS CID)" hint="Filled in when you upload files below, or paste your own.">
           <input className={`${inputClass} font-mono`} value={cid} onChange={(e) => setCid(e.target.value)} placeholder="bafy…" />
         </Field>
       </div>
+      <EvidenceUpload onUploaded={setCid} />
       {errors.length > 0 && (
         <ul className="mt-3 list-disc pl-5 text-sm text-red-600">
           {errors.map((e) => (
