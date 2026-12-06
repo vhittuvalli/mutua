@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
-import { Button, Card, Field, inputClass, Notice, Row, TextLink, TxStatus } from "@/components/ui";
+import { ConnectPrompt } from "@/components/Header";
+import { Button, ButtonLink, Card, Field, FormProblems, inputClass, MoneyInput, PageTitle, Row, TxStatus, WithAction } from "@/components/ui";
 import { pool, usdc } from "@/lib/contracts";
 import { parseUsd, usd } from "@/lib/format";
+import { mode } from "@/lib/mode";
 import { useTx } from "@/lib/useTx";
 import { vinHash } from "@/lib/vote";
 
@@ -42,14 +44,16 @@ export default function JoinPage() {
 
   const { write, run, tx, busy } = useTx();
 
-  if (!address) return <Notice>Connect your wallet to join.</Notice>;
+  if (!address) return <ConnectPrompt title="Join the pool" />;
   if (member?.active) {
     return (
       <Card title="You're a member">
-        <p className="text-sm">
-          Your {member.car.year} {member.car.make} {member.car.model} is covered by the pool.{" "}
-          <TextLink href="/">Go to your dashboard →</TextLink>
+        <p className="text-muted">
+          Your {member.car.year} {member.car.make} {member.car.model} is registered with the pool.
         </p>
+        <ButtonLink href="/" className="mt-4">
+          Go to your dashboard
+        </ButtonLink>
       </Card>
     );
   }
@@ -78,47 +82,70 @@ export default function JoinPage() {
   };
 
   return (
-    <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
-      <Card title="Register your car">
-        <div className="space-y-4">
-          <Field label="VIN" hint="Only a hash of the VIN is stored on-chain, so it stays private but one car can't be insured twice.">
-            <input className={`${inputClass} font-mono uppercase`} value={vin} onChange={(e) => setVin(e.target.value)} placeholder="1HGCM82633A004352" />
-          </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Make">
-              <input className={inputClass} value={make} onChange={(e) => setMake(e.target.value)} placeholder="Honda" />
+    <>
+      <PageTitle title="Join the pool">Register your car and pay the first month. You&apos;re covered right away.</PageTitle>
+      <WithAction
+        action={
+          <Card>
+            <h2 className="text-muted">Your premium</h2>
+            <p className="mt-1 text-4xl font-semibold tracking-tight">
+              {quote !== undefined ? usd(quote) : "$–"}
+              <span className="text-base font-normal tracking-normal text-muted"> / month</span>
+            </p>
+            <div className="my-4">
+              <Row label="Base">$5.00</Row>
+              <Row label="0.1% of the car's value">{quote !== undefined ? usd(quote - 5_000_000n) : "–"}</Row>
+              <Row label="Your cash">{usd(balance)}</Row>
+            </div>
+            <div className="space-y-3">
+              <Button className="w-full" onClick={join} disabled={!ready || busy}>
+                Join and pay first month
+              </Button>
+              <FormProblems errors={errors} missing={[!vin && "VIN", !make && "make", !model && "model", !year && "year", !value && "car value"]} />
+            </div>
+            <TxStatus tx={tx} />
+            <p className="mt-4 text-sm text-muted">
+              After your first year the premium is multiplied by 0.9× (a perfect year) up to 1.5×, based on your safety score.
+            </p>
+          </Card>
+        }
+      >
+        <Card title="Your car">
+          <div className="space-y-5">
+            <Field label="VIN" hint="Only a hash of the VIN goes on-chain: it stays private, but one car can't be insured twice.">
+              <input className={`${inputClass} font-mono uppercase`} value={vin} onChange={(e) => setVin(e.target.value)} placeholder="1HGCM82633A004352" />
             </Field>
-            <Field label="Model">
-              <input className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder="Civic" />
-            </Field>
-            <Field label="Year">
-              <input className={inputClass} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2019" inputMode="numeric" />
-            </Field>
-            <Field label="Car value ($)" hint="Claims can't exceed this.">
-              <input className={inputClass} value={value} onChange={(e) => setValue(e.target.value)} placeholder="18000" inputMode="decimal" />
-            </Field>
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Make">
+                <input className={inputClass} value={make} onChange={(e) => setMake(e.target.value)} placeholder="Honda" />
+              </Field>
+              <Field label="Model">
+                <input className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder="Civic" />
+              </Field>
+              <Field label="Year">
+                <input className={inputClass} value={year} onChange={(e) => setYear(e.target.value)} placeholder="2019" inputMode="numeric" />
+              </Field>
+              <Field label="Car value" hint="Claims can't exceed this.">
+                <MoneyInput value={value} onChange={(e) => setValue(e.target.value)} placeholder="18000" />
+              </Field>
+            </div>
+            {mode === "sandbox" && (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setVin("1HGCM82633A004352");
+                  setMake("Honda");
+                  setModel("Civic");
+                  setYear("2019");
+                  setValue("18000");
+                }}
+              >
+                Fill in an example car
+              </Button>
+            )}
           </div>
-          {errors.length > 0 && (
-            <ul className="list-disc pl-5 text-sm text-red-600">
-              {errors.map((e) => (
-                <li key={e}>{e}</li>
-              ))}
-            </ul>
-          )}
-          <Button onClick={join} disabled={!ready || busy}>
-            Join and pay first month
-          </Button>
-          <TxStatus tx={tx} />
-        </div>
-      </Card>
-      <Card title="Your price">
-        <Row label="Monthly premium">{quote !== undefined ? usd(quote) : "—"}</Row>
-        <Row label="Your mUSDC">{usd(balance)}</Row>
-        <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">
-          Premium = $5 + 0.1% of the car&apos;s value per month. After your first year it&apos;s multiplied by
-          0.9× (perfect year) up to 1.5×, based on your safety score.
-        </p>
-      </Card>
-    </div>
+        </Card>
+      </WithAction>
+    </>
   );
 }
