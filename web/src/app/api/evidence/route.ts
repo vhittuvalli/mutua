@@ -1,5 +1,10 @@
 import { connection } from "next/server";
 import { FILE_TYPES, MANIFEST_TYPE, MAX_FILE_BYTES } from "@/lib/evidence";
+import { createRateLimiter } from "@/lib/rateLimit";
+
+// A claim is at most 6 uploads (5 files and their manifest), so this is a few claims per visitor.
+const perVisitor = createRateLimiter({ limit: 20, windowMs: 10 * 60_000 });
+const everyone = createRateLimiter({ limit: 200, windowMs: 60 * 60_000 });
 
 /** The gateway that serves evidence. Not a secret, but configured next to the key. */
 export async function GET() {
@@ -24,6 +29,13 @@ export async function POST(request: Request) {
     return fail(400, "Unsupported file size.");
   }
 
+  // Vercel sets x-real-ip itself, so a visitor can't fake it.
+  const wait = perVisitor(request.headers.get("x-real-ip") ?? "unknown") || everyone("all");
+  if (wait > 0) {
+    const minutes = Math.ceil(wait / 60);
+    return fail(429, `Too many uploads. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`, { "retry-after": String(wait) });
+  }
+
   const res = await fetch("https://uploads.pinata.cloud/v3/files/sign", {
     method: "POST",
     headers: { authorization: `Bearer ${jwt}`, "content-type": "application/json" },
@@ -43,4 +55,4 @@ export async function POST(request: Request) {
   return data ? Response.json({ url: data }) : fail(502, "The file store returned no upload URL.");
 }
 
-const fail = (status: number, error: string) => Response.json({ error }, { status });
+const fail = (status: number, error: string, headers?: HeadersInit) => Response.json({ error }, { status, headers });
