@@ -125,6 +125,18 @@ try {
   await page.screenshot({ path: `${out}/sandbox-year-end.png`, fullPage: true });
   await click(/^Collect/, "You collected this refund");
 
+  step("the dashboard charts the year and lists everything that happened");
+  await nav("Dashboard");
+  const balanceChart = page.getByRole("img", { name: /^Pool balance from/ });
+  await balanceChart.hover();
+  await page.locator("main").getByText(/^\$[0-9,.]+$/).first().waitFor();
+  await page.getByRole("img", { name: /^Share of premiums refunded/ }).waitFor();
+  await page.getByRole("button", { name: "Yours", exact: true }).click();
+  await page.getByText("You joined with your 2019 Honda Civic.").waitFor();
+  await page.getByText("You filed a claim for $800.").waitFor();
+  console.log("  ok: charts and timeline");
+  await page.screenshot({ path: `${out}/sandbox-history.png`, fullPage: true });
+
   step("switching to live mode asks for a real wallet");
   await page.getByRole("button", { name: "Live testnet" }).click();
   await page.getByRole("button", { name: "Connect wallet" }).waitFor({ timeout: 30000 });

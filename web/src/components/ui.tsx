@@ -90,6 +90,24 @@ export function ButtonLink({ href, children, className = "", onClick }: { href: 
   );
 }
 
+/** A row of choices where exactly one is on. */
+export function Segmented<T extends string>({ label, options, value, onChange }: { label: string; options: readonly T[]; value: T; onChange: (v: T) => void }) {
+  return (
+    <div className="flex gap-1 rounded-xl bg-sunken p-1 text-sm" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o}
+          aria-pressed={o === value}
+          onClick={() => onChange(o)}
+          className={`rounded-lg px-3 py-1.5 font-medium ${o === value ? "bg-card shadow-sm" : "text-muted hover:text-ink"}`}
+        >
+          {o}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
   return (
     <div className="min-w-0">

@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
+import { BalanceChart, RefundChart } from "@/components/charts";
 import { ClaimList } from "@/components/ClaimList";
 import { ConnectPrompt } from "@/components/Header";
 import { Icon } from "@/components/icons";
+import { Timeline } from "@/components/Timeline";
 import { Button, ButtonLink, Card, Field, inputClass, PageTitle, Row, Stat, TxStatus, WithAction } from "@/components/ui";
+import { useSimulationRecord } from "@/lib/bots/simulation";
 import { claims, pool, usdc } from "@/lib/contracts";
 import { countdown, date, pct, usd } from "@/lib/format";
 import { useNow, useTx } from "@/lib/useTx";
@@ -32,7 +35,9 @@ export default function Dashboard() {
         }
       >
         <PoolStats />
+        <RefundsByScore />
         <ClaimList latest={5} />
+        <Timeline />
         <HowItWorks />
       </WithAction>
     </>
@@ -58,11 +63,59 @@ function PoolStats() {
       <p className="mt-2 text-muted">
         {usd(available)} available for claims, {usd(reserved)} reserved for refunds
       </p>
+      <BalanceHistory balance={balance} />
       <div className="mt-6 grid grid-cols-3 gap-4 border-t border-line pt-5">
         <Stat label="Members" value={members?.toString() ?? "…"} />
         <Stat label="Jurors" value={jurors?.toString() ?? "…"} />
         <Stat label="Claims filed" value={claimCount?.toString() ?? "…"} />
       </div>
+    </Card>
+  );
+}
+
+/** Sandbox only: the live contracts' history would take an indexer to read. */
+function BalanceHistory({ balance }: { balance?: bigint }) {
+  const now = useNow();
+  const record = useSimulationRecord();
+  if (!record || balance === undefined) return null;
+  // The record is only written while skipping, so add the balance right now.
+  const last = record.balances[record.balances.length - 1];
+  const points = [...record.balances, { time: Math.max(now, last.time), balance }];
+  if (points[points.length - 1].time - points[0].time < 43_200) {
+    return <p className="mt-5 rounded-xl bg-sunken p-4">Skip ahead with the buttons at the top to see the balance change over time.</p>;
+  }
+  return (
+    <div className="mt-5">
+      <BalanceChart points={points} />
+    </div>
+  );
+}
+
+function RefundsByScore() {
+  const refunds = useSimulationRecord()?.refunds ?? [];
+  const [picked, setPicked] = useState<string | null>(null);
+  if (refunds.length === 0) return null;
+  const names = refunds.map((r) => `Year ${r.year + 1}`);
+  const name = picked ?? names[names.length - 1];
+  return (
+    <Card
+      title={`Safer drivers get more back${names.length === 1 ? `: ${name.toLowerCase()}` : ""}`}
+      actions={
+        names.length > 1 && (
+          <select
+            aria-label="Policy year"
+            className="min-h-9 rounded-xl border border-control bg-card px-3 text-base"
+            value={name}
+            onChange={(e) => setPicked(e.target.value)}
+          >
+            {names.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        )
+      }
+    >
+      <RefundChart members={refunds[names.indexOf(name)].members} />
     </Card>
   );
 }

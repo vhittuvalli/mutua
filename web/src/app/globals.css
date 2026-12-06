@@ -24,6 +24,9 @@
   --c-warn-soft: light-dark(#fff3da, #30240d);
   --c-info-text: light-dark(#1858b8, #84b4ff);
   --c-info-soft: light-dark(#e7f0fe, #14243f);
+  /* Chart marks, checked to be told apart by colour-blind readers on each theme's card. */
+  --c-chart: light-dark(#067a4f, #1ba56c);
+  --c-chart-you: light-dark(#257de0, #338ced);
 }
 
 @theme inline {
@@ -50,6 +53,8 @@
   --color-warn-soft: var(--c-warn-soft);
   --color-info-text: var(--c-info-text);
   --color-info-soft: var(--c-info-soft);
+  --color-chart: var(--c-chart);
+  --color-chart-you: var(--c-chart-you);
 }
 
 @layer base {
