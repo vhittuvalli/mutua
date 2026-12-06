@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.4",
+    "@tevm/common": "1.0.0-rc.151",
     "@tevm/memory-client": "1.0.0-rc.151",
     "next": "16.5.0",
     "react": "19.3.1",

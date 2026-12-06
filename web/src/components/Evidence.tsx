@@ -2,8 +2,9 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { botEvidence, type BotEvidence } from "@/lib/bots/evidence";
 import { fileProblem, FILE_TYPES, isCid, parseManifest, uploadEvidence } from "@/lib/evidence";
-import { Button, Card } from "./ui";
+import { Button, Card, Row } from "./ui";
 
 /** Picks files and uploads them to IPFS. Uploading is its own click, because it's public. */
 export function EvidenceUpload({ onUploaded }: { onUploaded: (cid: string) => void }) {
@@ -61,8 +62,25 @@ export function EvidenceUpload({ onUploaded }: { onUploaded: (cid: string) => vo
   );
 }
 
-/** The files behind a claim's CID, so jurors can look before voting. */
+/** What's behind a claim's CID, so jurors can look before voting. */
 export function EvidenceCard({ cid }: { cid: string }) {
+  const made = botEvidence(cid);
+  return made ? <BotEvidenceCard evidence={made} /> : <IpfsEvidenceCard cid={cid} />;
+}
+
+function BotEvidenceCard({ evidence }: { evidence: BotEvidence }) {
+  return (
+    <Card title="Evidence">
+      <p className="mb-3">“{evidence.statement}”</p>
+      <Row label="Police report">{evidence.policeReport}</Row>
+      <Row label="Photos">{evidence.photos}</Row>
+      <Row label="Repair estimate">{evidence.estimate}</Row>
+      <p className="mt-3 text-xs text-zinc-500">Made up by a sandbox bot, and kept in this tab rather than on IPFS.</p>
+    </Card>
+  );
+}
+
+function IpfsEvidenceCard({ cid }: { cid: string }) {
   const valid = isCid(cid);
   const { data, isPending, isError } = useQuery({
     queryKey: ["evidence", cid],
