@@ -51,6 +51,18 @@ describe("POST /api/evidence", () => {
     expect(init.headers).toMatchObject({ authorization: "Bearer secret-jwt" });
   });
 
+  it("stops a visitor who uploads too much, but not other visitors", async () => {
+    vi.stubEnv("PINATA_JWT", "secret-jwt");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: "https://upload.example/signed" })));
+    const from = (ip: string) =>
+      POST(new Request("http://x/api/evidence", { method: "POST", headers: { "x-real-ip": ip }, body: JSON.stringify({ type: "image/png", size: 5 }) }));
+    for (let i = 0; i < 20; i++) expect((await from("1.1.1.1")).status).toBe(200);
+    const blocked = await from("1.1.1.1");
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await from("2.2.2.2")).status).toBe(200);
+  });
+
   it("refuses bad types and sizes before calling Pinata", async () => {
     vi.stubEnv("PINATA_JWT", "secret-jwt");
     const pinata = vi.fn();
