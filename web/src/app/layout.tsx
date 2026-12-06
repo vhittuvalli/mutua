@@ -24,7 +24,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="flex min-h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+      <body className="flex min-h-full flex-col bg-page pb-[calc(4rem+env(safe-area-inset-bottom))] text-ink lg:pb-0">
         <Providers>
           <Header
             wallet={
@@ -37,10 +37,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <ClientOnly>
             <TimeControls />
           </ClientOnly>
-          <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
-            <ClientOnly fallback={<p className="text-sm text-zinc-500">Loading…</p>}>{children}</ClientOnly>
+          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:py-8">
+            <ClientOnly fallback={<p className="text-muted">Loading…</p>}>{children}</ClientOnly>
           </main>
-          <footer className="border-t border-zinc-200 py-4 text-center text-xs text-zinc-500 dark:border-zinc-800">
+          <footer className="border-t border-line px-4 py-5 text-center text-sm text-muted">
             <ClientOnly fallback="Not real insurance; mUSDC has no value.">
               <FooterNote />
             </ClientOnly>

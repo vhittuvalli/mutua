@@ -1,11 +1,12 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
+import { ClaimList } from "@/components/ClaimList";
 import { EvidenceUpload } from "@/components/Evidence";
-import { AddressLink, Button, Card, Field, inputClass, Notice, StatusBadge, TextLink, TxStatus } from "@/components/ui";
-import { claims, pool, STATUS, usdc } from "@/lib/contracts";
+import { ConnectPrompt } from "@/components/Header";
+import { Button, ButtonLink, Card, Field, FormProblems, inputClass, MoneyInput, PageTitle, TxStatus, WithAction } from "@/components/ui";
+import { claims, pool, usdc } from "@/lib/contracts";
 import { date, parseUsd, toDatetimeLocal, usd } from "@/lib/format";
 import { mode } from "@/lib/mode";
 import { useNow, useTx } from "@/lib/useTx";
@@ -13,56 +14,12 @@ import { useNow, useTx } from "@/lib/useTx";
 export default function ClaimsPage() {
   const { address } = useConnection();
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">Claims</h1>
-      {address && <FileClaim address={address} />}
-      <ClaimList />
-    </div>
-  );
-}
-
-function ClaimList() {
-  const { data: count } = useReadContract({ ...claims, functionName: "claimCount" });
-  const ids = Array.from({ length: Number(count ?? 0n) }, (_, i) => BigInt(Number(count) - i)); // newest first
-  const { data } = useReadContracts({
-    contracts: ids.map((id) => ({ ...claims, functionName: "getClaim", args: [id] }) as const),
-  });
-  return (
-    <Card title="All claims">
-      {ids.length === 0 ? (
-        <p className="text-sm text-zinc-500">No claims yet.</p>
-      ) : (
-        <table className="w-full text-sm">
-          <thead className="text-left text-xs uppercase text-zinc-500">
-            <tr>
-              <th className="py-2">#</th>
-              <th>Claimant</th>
-              <th>Filed</th>
-              <th className="text-right">Amount</th>
-              <th className="text-right">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {ids.map((id, i) => {
-              const c = data?.[i]?.result;
-              return (
-                <tr key={id.toString()} className="border-t border-zinc-100 dark:border-zinc-800">
-                  <td className="py-2">
-                    <Link className="font-medium text-emerald-700 hover:underline dark:text-emerald-400" href={`/claims/${id}`}>
-                      {id.toString()}
-                    </Link>
-                  </td>
-                  <td>{c && <AddressLink address={c.claimant} />}</td>
-                  <td>{c && date(c.filedAt)}</td>
-                  <td className="text-right tabular-nums">{c && usd(c.amount)}</td>
-                  <td className="text-right">{c && <StatusBadge status={STATUS[c.status]} />}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-    </Card>
+    <>
+      <PageTitle title="Claims">Every claim is public, and decided by five randomly drawn members.</PageTitle>
+      <WithAction actionFirst action={address ? <FileClaim address={address} /> : <ConnectPrompt title="File a claim" />}>
+        <ClaimList />
+      </WithAction>
+    </>
   );
 }
 
@@ -98,17 +55,22 @@ function FileClaim({ address }: { address: `0x${string}` }) {
   if (!member) return null;
   if (!member.active) {
     return (
-      <Notice>
-        Only members can file claims. <TextLink href="/join">Join the pool →</TextLink>
-      </Notice>
+      <Card title="File a claim">
+        <p className="text-muted">Only members can file claims.</p>
+        <ButtonLink href="/join" className="mt-4 w-full">
+          Join the pool
+        </ButtonLink>
+      </Card>
     );
   }
   if (openClaim !== 0n) {
     return (
-      <Notice>
-        You have an open claim (<TextLink href={`/claims/${openClaim}`}>#{openClaim.toString()}</TextLink>). You can
-        file another once it&apos;s decided.
-      </Notice>
+      <Card title="You have an open claim">
+        <p className="text-muted">You can file another once it&apos;s decided.</p>
+        <ButtonLink href={`/claims/${openClaim}`} className="mt-4 w-full">
+          Open claim #{openClaim.toString()}
+        </ButtonLink>
+      </Card>
     );
   }
 
@@ -145,8 +107,11 @@ function FileClaim({ address }: { address: `0x${string}` }) {
 
   return (
     <Card title="File a claim">
-      <div className="grid gap-4 md:grid-cols-3">
-        <Field label="When did it happen?" hint="Coverage is checked against the chain's clock.">
+      <div className="space-y-5">
+        <Field label="Repair cost" hint={`Bond: ${bond !== undefined && amt ? usd(bond) : "10% of the claim, max $1,000"}`}>
+          <MoneyInput value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="1500" />
+        </Field>
+        <Field label="When did it happen?">
           <div className="flex gap-2">
             <input type="datetime-local" step="1" className={inputClass} value={when} onChange={(e) => setWhen(e.target.value)} />
             <Button type="button" variant="secondary" onClick={() => setWhen(toDatetimeLocal(now))} title="The chain's current time">
@@ -154,35 +119,28 @@ function FileClaim({ address }: { address: `0x${string}` }) {
             </Button>
           </div>
         </Field>
-        <Field label="Amount ($)" hint={`Bond: ${bond !== undefined && amt ? usd(bond) : "10% of the claim, max $1,000"}`}>
-          <input className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="1500" inputMode="decimal" />
-        </Field>
-        <Field label="Evidence (IPFS CID)" hint="Filled in when you upload files below, or paste your own.">
+        <EvidenceUpload onUploaded={setCid} />
+        <Field label="Evidence (IPFS CID)" hint="Filled in when you upload files above, or paste your own.">
           <input className={`${inputClass} font-mono`} value={cid} onChange={(e) => setCid(e.target.value)} placeholder="bafy…" />
         </Field>
+        <div className="space-y-3">
+          <Button className="w-full" onClick={file} disabled={!ready || busy}>
+            File claim
+          </Button>
+          <FormProblems errors={errors} missing={[!amount && "repair cost", !when && "time of the accident", !cid.trim() && "evidence"]} />
+        </div>
       </div>
-      <EvidenceUpload onUploaded={setCid} />
-      {errors.length > 0 && (
-        <ul className="mt-3 list-disc pl-5 text-sm text-red-600">
-          {errors.map((e) => (
-            <li key={e}>{e}</li>
-          ))}
-        </ul>
-      )}
-      <p className="mt-3 text-xs text-zinc-500">
-        The bond comes back if your claim is approved. If the jury denies it, the bond goes to the jurors who voted
-        deny. That&apos;s what pays them to check the evidence carefully.
+      <TxStatus tx={tx} />
+      <p className="mt-4 text-sm text-muted">
+        The bond comes back if your claim is approved. If it&apos;s denied, the jurors who voted deny share it: that&apos;s
+        what pays them to check the evidence carefully.
       </p>
       {mode === "sandbox" && (
-        <p className="mt-1 text-xs text-zinc-500">
+        <p className="mt-2 text-sm text-muted">
           Bots can&apos;t see photos. They tend to approve your claim if it has a valid CID and asks for no more than a
           quarter of your car&apos;s value.
         </p>
       )}
-      <Button className="mt-3" onClick={file} disabled={!ready || busy}>
-        File claim
-      </Button>
-      <TxStatus tx={tx} />
     </Card>
   );
 }

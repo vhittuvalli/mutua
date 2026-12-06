@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useConnection, useReadContract, useReadContracts } from "wagmi";
-import { Button, Card, Notice, Row, StatusBadge, TextLink, TxStatus } from "@/components/ui";
+import { ConnectPrompt } from "@/components/Header";
+import { Icon } from "@/components/icons";
+import { Button, ButtonLink, Card, PageTitle, Row, StatusBadge, TextLink, TxStatus, WithAction } from "@/components/ui";
 import { claims, pool, STATUS, usdc } from "@/lib/contracts";
 import { usd } from "@/lib/format";
 import { useTx } from "@/lib/useTx";
@@ -11,13 +13,22 @@ const STAKE = 50_000_000n; // Claims.JUROR_STAKE: $50
 
 export default function JuryPage() {
   const { address } = useConnection();
-  if (!address) return <Notice>Connect your wallet to serve on juries.</Notice>;
+  if (!address) return <ConnectPrompt title="Serve on juries" />;
   return (
-    <div className="space-y-6">
-      <h1 className="text-2xl font-bold">Jury duty</h1>
-      <Staking address={address} />
-      <MyJuries address={address} />
-    </div>
+    <>
+      <PageTitle title="Jury duty">
+        Jurors lock a {usd(STAKE, 0)} stake and are drawn at random to decide claims, five at a time.
+      </PageTitle>
+      <WithAction actionFirst action={<Staking address={address} />}>
+        <MyJuries address={address} />
+        <Card title="What a vote earns or costs">
+          <Row label="Vote with the majority">Earn $5</Row>
+          <Row label="Vote to deny, and the claim is denied">Also share the claimant&apos;s bond</Row>
+          <Row label="Vote with the minority">Lose $10 of stake</Row>
+          <Row label="Don't vote">Lose $10 of stake</Row>
+        </Card>
+      </WithAction>
+    </>
   );
 }
 
@@ -40,6 +51,7 @@ function Staking({ address }: { address: `0x${string}` }) {
     bigint | undefined,
     bigint | undefined,
   ];
+  const { data: member } = useReadContract({ ...pool, functionName: "getMember", args: [address] });
   const { write, run, tx, busy } = useTx();
 
   const pay = (amount: bigint, label: string, call: () => Promise<`0x${string}`>, done: string) => {
@@ -53,19 +65,15 @@ function Staking({ address }: { address: `0x${string}` }) {
 
   return (
     <Card title="Your stake">
-      <p className="mb-4 text-sm text-zinc-600 dark:text-zinc-400">
-        Jurors lock a {usd(STAKE, 0)} stake and are drawn at random for claims. Vote with the majority and earn $5
-        (plus a share of the claimant&apos;s bond when a fake is caught); vote against it or skip and lose $10 of stake.
-      </p>
       {isJuror ? (
         <>
           <Row label="Status">Registered juror</Row>
           <Row label="Stake">{usd(stake)}</Row>
           <Row label="Open juries">{busyJuries?.toString() ?? "…"}</Row>
           {stake !== undefined && stake < STAKE && (
-            <p className="mt-3 text-sm text-amber-700">Your stake is below {usd(STAKE, 0)}, so you won&apos;t be picked until you top up.</p>
+            <p className="mt-3 text-sm text-warn-text">Your stake is below {usd(STAKE, 0)}, so you won&apos;t be picked until you top up.</p>
           )}
-          <div className="mt-4 flex gap-2">
+          <div className="mt-4 flex flex-col gap-2">
             {stake !== undefined && stake < STAKE && (
               <Button disabled={busy} onClick={() => pay(STAKE - stake, "Topping up", () => write({ ...claims, functionName: "topUpStake" }), "Stake topped up.")}>
                 Top up {usd(STAKE - stake)}
@@ -82,17 +90,28 @@ function Staking({ address }: { address: `0x${string}` }) {
           </div>
         </>
       ) : covered === false ? (
-        <p className="text-sm">
-          Only covered members can be jurors (they have money in the pool, so a reason to reject fraud).{" "}
-          <TextLink href="/join">Join first →</TextLink>
-        </p>
+        <>
+          <p className="text-muted">Only covered members can be jurors: they have money in the pool, so a reason to reject fraud.</p>
+          <ButtonLink href={member?.active ? "/" : "/join"} className="mt-4 w-full">
+            {member?.active ? "Renew your coverage" : "Join the pool"}
+          </ButtonLink>
+        </>
       ) : (
-        <Button
-          disabled={busy || (balance ?? 0n) < STAKE}
-          onClick={() => pay(STAKE, "Registering", () => write({ ...claims, functionName: "registerJuror" }), "You're a juror. You'll be drawn for future claims.")}
-        >
-          Stake {usd(STAKE, 0)} and register
-        </Button>
+        <>
+          <p className="mb-4 text-muted">You get the stake back when you stop, minus anything lost on votes.</p>
+          <Button
+            className="w-full"
+            disabled={busy || (balance ?? 0n) < STAKE}
+            onClick={() => pay(STAKE, "Registering", () => write({ ...claims, functionName: "registerJuror" }), "You're a juror. You'll be drawn for future claims.")}
+          >
+            Stake {usd(STAKE, 0)} and register
+          </Button>
+          {balance !== undefined && balance < STAKE && (
+            <p className="mt-3 text-sm text-muted">
+              You have {usd(balance)}. <TextLink href="/">Get more mUSDC on the dashboard</TextLink>
+            </p>
+          )}
+        </>
       )}
       <TxStatus tx={tx} />
     </Card>
@@ -120,15 +139,16 @@ function MyJuries({ address }: { address: `0x${string}` }) {
   return (
     <Card title="Your juries">
       {mine.length === 0 ? (
-        <p className="text-sm text-zinc-500">You haven&apos;t been drawn for a claim yet.</p>
+        <p className="text-muted">You haven&apos;t been drawn for a claim yet.</p>
       ) : (
-        <ul className="space-y-2 text-sm">
+        <ul className="-mx-3 -mb-3">
           {mine.map((c) => (
-            <li key={c.id.toString()} className="flex items-center justify-between">
-              <Link href={`/claims/${c.id}`} className="font-medium text-emerald-700 hover:underline dark:text-emerald-400">
-                Claim #{c.id.toString()}
+            <li key={c.id.toString()} className="border-t border-line first:border-0">
+              <Link href={`/claims/${c.id}`} className="flex items-center gap-3 rounded-xl p-3 transition-colors hover:bg-sunken">
+                <span className="flex-1 font-semibold">Claim #{c.id.toString()}</span>
+                {c.status !== undefined && <StatusBadge status={STATUS[c.status]} />}
+                <Icon name="chevron" className="size-4 text-muted" />
               </Link>
-              {c.status !== undefined && <StatusBadge status={STATUS[c.status]} />}
             </li>
           ))}
         </ul>

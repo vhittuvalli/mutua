@@ -9,6 +9,7 @@ import {
   type Hash,
 } from "viem";
 import { useBlock, useConnection, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
+import { mode } from "./mode";
 import { chain } from "./wagmi";
 
 export type TxState = {
@@ -59,7 +60,7 @@ export function useTx() {
       if (chainId !== chain.id) await switchChain({ chainId: chain.id });
       for (const [i, step] of steps.entries()) {
         const prefix = steps.length > 1 ? `Step ${i + 1}/${steps.length}: ` : "";
-        setTx({ status: "pending", message: `${prefix}${step.label}: confirm in your wallet…` });
+        setTx({ status: "pending", message: `${prefix}${step.label}${mode === "sandbox" ? "…" : ": confirm in your wallet…"}` });
         const hash = await step.send();
         setTx({ status: "confirming", message: `${prefix}${step.label}: waiting for the block…`, hash });
         const receipt = await client!.waitForTransactionReceipt({ hash });
